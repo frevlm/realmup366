@@ -1,0 +1,27 @@
+# Local debug & build outputs
+captures/
+*.mitm
+__pycache__/
+*.pyc
+
+backend/third_party/
+backend/up366-server
+backend/*.o
+backend/src/*.o
+backend/CMakeFiles/
+backend/CMakeCache.txt
+backend/cmake_install.cmake
+backend/_deps/
+backend/build/
+CMakeFiles/
+
+frontend/node_modules/
+frontend/dist/
+dist/
+*.tar.gz
+*.sha256
+collector/.profile/
+collector/__pycache__/
+collector/build/
+.up366-profile/
+.DS_Store

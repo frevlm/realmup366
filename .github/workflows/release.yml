@@ -1,0 +1,331 @@
+name: Build, Release & Deploy
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-backend:
+    name: Codegen, Build & Smoke-Test C++20 (libpg)
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: up366_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d up366_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      CI_PG_DSN: postgresql://postgres:ci_password@127.0.0.1:5432/up366_ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies (CMake, libpq-dev)
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cmake libpq-dev curl
+
+      - name: Build frevlm/libpg pg_tablegen and generate typed headers
+        run: |
+          git clone --depth 1 --branch v0.4.0 https://github.com/frevlm/libpg.git /tmp/libpg
+          cmake -S /tmp/libpg -B /tmp/libpg-build -DLIBPG_TESTS=OFF -DLIBPG_BENCH=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/libpg-build --target pg_tablegen -j "$(nproc)"
+
+          mkdir -p backend/src/generated
+          cat backend/db/schema.sql backend/db/0002_system_stats.sql backend/db/0003_sync_progress.sql backend/db/0004_hardening.sql > /tmp/full_schema.sql
+          /tmp/libpg-build/pg_tablegen "$CI_PG_DSN" /tmp/full_schema.sql backend/src/generated/db_tables.hpp \
+            --namespace db \
+            --queries backend/db/queries.sql \
+            --queries-out backend/src/generated/db_queries.hpp
+
+          # Guardrail: verify zero hand-written SELECT/INSERT/UPDATE/DELETE SQL in C++ source
+          ! grep -En '"(SELECT|INSERT|UPDATE|DELETE) ' backend/src/db.cpp || (echo "Hand-written SQL found in db.cpp!" && exit 1)
+
+          ls -lh backend/src/generated/
+
+      - name: Configure & compile C++20 server with frevlm/libpg
+        run: |
+          cmake -S backend -B backend/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DFETCHCONTENT_SOURCE_DIR_LIBPG=/tmp/libpg \
+            -DUP366_GENERATED_DIR="$(pwd)/backend/src/generated"
+          cmake --build backend/build --target up366-server -j "$(nproc)"
+          strip backend/build/up366-server
+          ls -lh backend/build/up366-server
+          ldd backend/build/up366-server
+
+      - name: Smoke test libpg migrate, insert_all, hardening & writeback
+        run: |
+          UP366_HOST=127.0.0.1 UP366_PORT=18366 UP366_PG_DSN="$CI_PG_DSN" UP366_STATIC_DIR=/tmp UP366_EXPORT_DIR=/tmp/up366_exports \
+            ./backend/build/up366-server &
+          PID=$!
+          trap "kill $PID 2>/dev/null || true; wait $PID 2>/dev/null || true; rm -rf /tmp/up366_exports" EXIT
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18366/api/health >/dev/null; then break; fi
+            sleep 0.25
+          done
+
+          curl -fsS http://127.0.0.1:18366/api/health | tee /tmp/health.json
+          grep -q '"dbDriver":"frevlm/libpg"' /tmp/health.json
+
+          # Invalid ID -> 400 and path traversal -> 404
+          BAD_ID_CODE=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18366/api/reports/99999999999999999999999")
+          echo "Invalid ID HTTP status: $BAD_ID_CODE"
+          test "$BAD_ID_CODE" = "400"
+
+          TRAVERSAL_CODE=$(curl --path-as-is -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18366/api/exports/file/../../etc/passwd")
+          echo "Path traversal HTTP status: $TRAVERSAL_CODE"
+          test "$TRAVERSAL_CODE" = "404"
+
+          ID=$(curl -fsS -X POST http://127.0.0.1:18366/api/reports \
+            -H 'Content-Type: application/json' \
+            -d '{"sourceKey":"ci-smoke-1","title":"CI Smoke Test","sections":[{"title":"一、填空题","questions":[{"number":"1","type":"填空题","fullScore":1,"score":0,"fullScoreText":"1分","scoreText":"得分 : 0","isWrong":true,"stem":"Test [1: bad ✗]","stemBlank":"Test ____(1)____","blanks":[{"index":"1","value":"bad","status":"error"}],"answer":"1- good","analysis":"CI smoke analysis"},{"number":"2","type":"填空题","fullScore":1,"score":1,"fullScoreText":"1分","scoreText":"得分 : 1","isWrong":false,"stem":"OK [2: right ✓]","stemBlank":"OK ____(2)____","blanks":[{"index":"2","value":"right","status":"right"}],"answer":"2- right","analysis":"OK"}]}]}' \
+            | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
+          test "$ID" -gt 0
+
+          # Verify auto-generated formatted artifacts, per-type endpoints, overview & sync progress
+          curl -fsS "http://127.0.0.1:18366/api/sync/keys" | grep -q "ci-smoke-1"
+          curl -fsS "http://127.0.0.1:18366/api/exports" | grep -q "wrong-book.md"
+          curl -fsS "http://127.0.0.1:18366/api/exports" | grep -q "formatted_all.json"
+          curl -fsS "http://127.0.0.1:18366/api/exports" | grep -q "kind_fill_blank.json"
+          curl -fsS "http://127.0.0.1:18366/api/exports/formatted?format=json&kind=fill_blank" | grep -q "fill_blank"
+          curl -fsS "http://127.0.0.1:18366/api/questions?kind=fill_blank&wrong=1" | grep -q "good"
+          RUN_ID=$(curl -fsS -X POST http://127.0.0.1:18366/api/sync/progress -H 'Content-Type: application/json' -d '{"status":"running","total":2,"processed":1,"currentItem":"CI Task"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
+          curl -fsS -X POST http://127.0.0.1:18366/api/sync/progress -H 'Content-Type: application/json' -d "{\"id\":$RUN_ID,\"status\":\"done\",\"total\":2,\"processed\":2,\"synced\":1,\"skipped\":1,\"failed\":0}" | grep -q '"id"'
+          curl -fsS "http://127.0.0.1:18366/api/overview" | grep -q "fill_blank"
+          curl -fsS "http://127.0.0.1:18366/api/exports/wrong-book?format=md" | grep -q "填空题"
+
+          # Trigger reformat endpoint
+          curl -fsS -X POST http://127.0.0.1:18366/api/admin/reformat | tee /tmp/reformat.json
+          python3 -c "import json; d = json.load(open('/tmp/reformat.json')); assert isinstance(d, dict)"
+
+          # Trigger writeback view + export postings
+          curl -fsS "http://127.0.0.1:18366/api/reports/$ID" | grep -q "CI Smoke Test"
+          curl -fsS "http://127.0.0.1:18366/api/reports/$ID/export?format=md&scope=wrong" | grep -q "CI Smoke Test"
+          curl -fsS "http://127.0.0.1:18366/api/reports/$ID/export?format=html" | grep -q "window.print"
+          curl -fsS "http://127.0.0.1:18366/api/reports/$ID/export?format=tsv" | grep -q "good"
+          curl -fsS "http://127.0.0.1:18366/api/reports/$ID/export?format=json" | grep -q "CI Smoke Test"
+          curl -fsS "http://127.0.0.1:18366/api/questions?wrong=1" | grep -q "fill_blank"
+
+          # Flush writeback cache and confirm events + counters committed
+          curl -fsS -X POST http://127.0.0.1:18366/api/admin/flush | grep -q '"flushed":true'
+          curl -fsS http://127.0.0.1:18366/api/health | tee /tmp/health_after.json
+          python3 -c "
+          import json
+          h = json.load(open('/tmp/health_after.json'))
+          assert h['stats']['events'] >= 5, f'expected >=5 events, got {h}'
+          assert h['stats']['views'] >= 1, f'expected >=1 view, got {h}'
+          assert h['stats']['exports'] >= 4, f'expected >=4 exports, got {h}'
+          assert h['stats']['reports'] == 1, f'expected 1 report, got {h}'
+          assert h['stats']['questions'] == 2, f'expected 2 questions, got {h}'
+          assert h['stats']['wrongQuestions'] == 1, f'expected 1 wrong, got {h}'
+          assert h['writeback']['lost'] == 0, f'lost postings! {h}'
+          print('libpg writeback monitored-vars smoke check PASSED:', h['stats'], h['writeback'])
+          "
+
+          # PATCH metadata & DELETE report
+          curl -fsS -X PATCH "http://127.0.0.1:18366/api/reports/$ID" \
+            -H 'Content-Type: application/json' \
+            -d '{"title":"CI Smoke Updated","tags":"ci-tag"}' | grep -q "CI Smoke Updated"
+          curl -fsS -X DELETE "http://127.0.0.1:18366/api/reports/$ID" | grep -q '"deleted":true'
+          echo "All libpg smoke tests passed!"
+
+      - name: Upload compiled backend binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-bin
+          path: backend/build/up366-server
+          if-no-files-found: error
+
+  build-frontend:
+    name: Build React Frontend
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies & build
+        working-directory: frontend
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+          ls -lh dist/
+
+      - name: Upload built frontend dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          if-no-files-found: error
+
+  package:
+    name: Package Release Artifact
+    permissions:
+      contents: write
+    needs: [build-backend, build-frontend]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: backend-bin
+          path: release-stage/bin
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: release-stage/dist
+
+      - name: Create binary-only release tarball (no source code)
+        run: |
+          chmod +x release-stage/bin/up366-server
+          mkdir -p release-stage/deploy
+          cp deploy/up366-service.service release-stage/deploy/
+          cp deploy/nginx-up366.revlm.com.conf release-stage/deploy/
+          tar -czf up366-linux-x86_64.tar.gz -C release-stage bin dist deploy
+          sha256sum up366-linux-x86_64.tar.gz > up366-linux-x86_64.tar.gz.sha256
+          tar -tzf up366-linux-x86_64.tar.gz | head -40
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: up366-linux-x86_64
+          path: |
+            up366-linux-x86_64.tar.gz
+            up366-linux-x86_64.tar.gz.sha256
+
+      - name: Publish GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            up366-linux-x86_64.tar.gz
+            up366-linux-x86_64.tar.gz.sha256
+
+  deploy:
+    name: Deploy Artifact to Server
+    needs: [package]
+    concurrency:
+      group: deploy-up366
+      cancel-in-progress: false
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: up366-linux-x86_64
+          path: dist-pkg
+
+      - name: Deploy release bundle via SSH (binary only, zero source)
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
+            echo "Deploy secrets not set; skipping remote deploy."
+            exit 0
+          fi
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          if [ -n "$DEPLOY_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          fi
+          chmod 644 ~/.ssh/known_hosts
+
+          UPLOAD_DIR=$(ssh -i ~/.ssh/deploy_key "$DEPLOY_USER@$DEPLOY_HOST" 'mktemp -d')
+          scp -i ~/.ssh/deploy_key dist-pkg/up366-linux-x86_64.tar.gz dist-pkg/up366-linux-x86_64.tar.gz.sha256 "$DEPLOY_USER@$DEPLOY_HOST:$UPLOAD_DIR/"
+
+          ssh -i ~/.ssh/deploy_key "$DEPLOY_USER@$DEPLOY_HOST" "UPLOAD_DIR='$UPLOAD_DIR' bash -s" <<'EOF'
+            set -e
+            DEPLOY_USER=$(id -un)
+            STAGE=$(mktemp -d)
+            trap "rm -rf '$STAGE' '$UPLOAD_DIR'" EXIT
+
+            cd "$UPLOAD_DIR"
+            sha256sum -c up366-linux-x86_64.tar.gz.sha256
+            tar -xzf up366-linux-x86_64.tar.gz -C "$STAGE"
+
+            sudo mkdir -p /opt/up366/bin /opt/up366/data/exports /opt/up366/dist
+            sudo chown -R "$DEPLOY_USER:$DEPLOY_USER" /opt/up366
+
+            # Ensure no source code remains on the server
+            rm -rf /opt/up366/src /opt/up366/third_party /opt/up366/frontend /opt/up366/deploy /opt/up366/Makefile /opt/up366/up366-server
+
+            # Keep previous binary & dist for automatic rollback
+            [ -f /opt/up366/bin/up366-server ] && cp -f /opt/up366/bin/up366-server /opt/up366/bin/up366-server.prev || true
+            rm -rf /opt/up366/dist.prev /opt/up366/dist.new
+
+            # Atomic binary swap
+            cp "$STAGE/bin/up366-server" /opt/up366/bin/up366-server.new
+            chmod +x /opt/up366/bin/up366-server.new
+            mv -f /opt/up366/bin/up366-server.new /opt/up366/bin/up366-server
+
+            # Atomic frontend static asset swap (keeping dist.prev)
+            cp -r "$STAGE/dist" /opt/up366/dist.new
+            [ -d /opt/up366/dist ] && mv /opt/up366/dist /opt/up366/dist.prev || true
+            mv /opt/up366/dist.new /opt/up366/dist
+
+            rollback() {
+              echo "Health check failed! Rolling back to previous release..." >&2
+              sudo journalctl -u up366-service -n 30 --no-pager >&2 || true
+              if [ -f /opt/up366/bin/up366-server.prev ]; then
+                cp -f /opt/up366/bin/up366-server.prev /opt/up366/bin/up366-server.rollback
+                chmod +x /opt/up366/bin/up366-server.rollback
+                mv -f /opt/up366/bin/up366-server.rollback /opt/up366/bin/up366-server
+              fi
+              if [ -d /opt/up366/dist.prev ]; then
+                rm -rf /opt/up366/dist.failed
+                [ -d /opt/up366/dist ] && mv /opt/up366/dist /opt/up366/dist.failed || true
+                mv /opt/up366/dist.prev /opt/up366/dist
+                rm -rf /opt/up366/dist.failed
+              fi
+              sudo systemctl restart up366-service || true
+              exit 1
+            }
+
+            # Update systemd unit & nginx config
+            sudo cp "$STAGE/deploy/up366-service.service" /etc/systemd/system/up366-service.service
+            sudo systemctl daemon-reload
+            sudo systemctl enable up366-service
+            sudo systemctl restart up366-service || rollback
+
+            sudo cp "$STAGE/deploy/nginx-up366.revlm.com.conf" /etc/nginx/sites-available/up366.revlm.com
+            sudo ln -sf /etc/nginx/sites-available/up366.revlm.com /etc/nginx/sites-enabled/up366.revlm.com
+            sudo nginx -t
+            sudo systemctl reload nginx
+
+            for i in $(seq 1 20); do
+              if curl -fsS http://127.0.0.1:18366/api/health; then
+                echo ""
+                echo "Health check OK!"
+                exit 0
+              fi
+              sleep 0.5
+            done
+            rollback
+          EOF
