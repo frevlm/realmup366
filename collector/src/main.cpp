@@ -149,7 +149,7 @@ bool is_auth_failure(const HttpResp& resp, const json& j) {
   const auto& result = j["result"];
   if (!result.contains("code") || !result["code"].is_number_integer()) return false;
   int code = result["code"].get<int>();
-  if (code == 401 || code == 403 || code == -1 || code == 10001 || code == 10002) return true;
+  if (code == -21 || code == 401 || code == 403 || code == -1 || code == 10001 || code == 10002) return true;
   if (!result.contains("msg") || !result["msg"].is_string()) return false;
   std::string msg = result["msg"].get<std::string>();
   if (msg.find("登录") != std::string::npos || msg.find("login") != std::string::npos ||
