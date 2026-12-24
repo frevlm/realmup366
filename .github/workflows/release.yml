@@ -112,6 +112,8 @@ jobs:
           psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c \
             "UPDATE reports SET cache_expires_at = now() WHERE source_key = 'up366-cache:1:ci-task'"
           test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18366/api/reports/$CACHE_ID")" = 404
+          psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c \
+            "DELETE FROM reports WHERE source_key = 'up366-cache:1:ci-task'"
 
           # Invalid ID -> 400 and path traversal -> 404
           BAD_ID_CODE=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18366/api/reports/99999999999999999999999")
