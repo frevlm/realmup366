@@ -3,10 +3,19 @@ SELECT
     id, source_key, title, source_url, tags, notes,
     score, full_score, view_count, export_count, created_at, updated_at
 FROM reports
-WHERE id = :id;
+WHERE id = :id AND (cache_expires_at IS NULL OR cache_expires_at > now());
+
+-- name: cached_report_id :opt
+SELECT id
+FROM reports
+WHERE source_key = :source_key AND cache_expires_at > now();
+
+-- name: delete_expired_assignment_cache :exec
+DELETE FROM reports
+WHERE cache_expires_at <= now();
 
 -- name: upsert_report :one
-INSERT INTO reports (source_key, title, source_url, tags, notes, score, full_score)
+INSERT INTO reports (source_key, title, source_url, tags, notes, score, full_score, cache_expires_at)
 VALUES (
     NULLIF(:source_key, ''),
     :title,
@@ -14,7 +23,8 @@ VALUES (
     :tags,
     :notes,
     CASE WHEN :has_score THEN :score ELSE NULL::double precision END,
-    CASE WHEN :has_full_score THEN :full_score ELSE NULL::double precision END
+    CASE WHEN :has_full_score THEN :full_score ELSE NULL::double precision END,
+    CASE WHEN :temporary THEN now() + interval '168 hours' END
 )
 ON CONFLICT (source_key) DO UPDATE SET
     title = EXCLUDED.title,
@@ -23,6 +33,7 @@ ON CONFLICT (source_key) DO UPDATE SET
     notes = EXCLUDED.notes,
     score = EXCLUDED.score,
     full_score = EXCLUDED.full_score,
+    cache_expires_at = EXCLUDED.cache_expires_at,
     updated_at = now()
 RETURNING id;
 
@@ -62,14 +73,14 @@ SELECT
     (SELECT COUNT(*) FROM questions q WHERE q.report_id = r.id) AS "question_count!",
     (SELECT COUNT(*) FROM questions q WHERE q.report_id = r.id AND q.is_wrong) AS "wrong_count!"
 FROM reports r
-WHERE true /*@filter*/
+WHERE r.cache_expires_at IS NULL /*@filter*/
 ORDER BY r.updated_at DESC, r.id DESC
 LIMIT :limit OFFSET :offset;
 
 -- name: count_reports :one
 SELECT COUNT(*) AS "total!"
 FROM reports r
-WHERE true /*@filter*/;
+WHERE r.cache_expires_at IS NULL /*@filter*/;
 
 -- name: delete_sections_by_report :exec
 DELETE FROM sections
@@ -82,7 +93,7 @@ WHERE id = :id;
 -- name: all_source_keys :many
 SELECT id, source_key, title
 FROM reports
-WHERE source_key IS NOT NULL
+WHERE source_key IS NOT NULL AND cache_expires_at IS NULL
 ORDER BY id DESC;
 
 -- name: overview_counts :one
@@ -101,6 +112,7 @@ SELECT
     COUNT(*) AS "total!",
     COALESCE(SUM(CASE WHEN is_wrong THEN 1 ELSE 0 END), 0)::bigint AS "wrong!"
 FROM questions
+WHERE report_id IN (SELECT id FROM reports WHERE cache_expires_at IS NULL)
 GROUP BY question_kind
 ORDER BY COUNT(*) DESC, question_kind ASC;
 
@@ -108,7 +120,7 @@ ORDER BY COUNT(*) DESC, question_kind ASC;
 SELECT
     id, report_id, question_kind, is_wrong, formatted_json
 FROM questions
-WHERE true /*@filter*/
+WHERE report_id IN (SELECT id FROM reports WHERE cache_expires_at IS NULL) /*@filter*/
 ORDER BY id DESC
 LIMIT NULLIF(:limit, 0::bigint) OFFSET :offset;
 

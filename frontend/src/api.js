@@ -20,6 +20,7 @@ async function request(path, options = {}) {
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
+    if (res.ok) throw new Error('服务返回的内容不是 JSON');
     data = { error: text };
   }
   if (!res.ok) {
@@ -50,6 +51,14 @@ async function download(url, apiKey) {
 }
 
 export const api = {
+  getReport: (id, signal) => request(`/reports/${id}`, { signal }),
+  listCourses: (signal) => request('/up366/courses', { signal }),
+  listAssignments: (params, signal) =>
+    request(`/up366/assignments?${new URLSearchParams(params)}`, { signal }),
+  openAssignment: (courseId, studyTaskId) =>
+    request(`/up366/assignments/import?${new URLSearchParams({ courseId, studyTaskId })}`, { method: 'POST' }),
+  reportExportUrl: (id, format, onlyWrong) =>
+    `${BASE}/reports/${id}/export?${new URLSearchParams({ format, scope: onlyWrong ? 'wrong' : 'all' })}`,
   overview: () => request('/overview'),
   createReport: (payload) => request('/reports', { method: 'POST', body: JSON.stringify(payload) }),
   importHtml: (payload) =>

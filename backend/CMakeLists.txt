@@ -30,11 +30,14 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(httplib nlohmann_json)
 
 find_package(Threads REQUIRED)
+find_package(CURL REQUIRED)
 
 add_executable(up366-server
   src/main.cpp
   src/db.cpp
   src/formatter.cpp
+  ../collector/src/upstream.cpp
+  ../collector/src/xml_parser.cpp
 )
 
 # Generated headers from pg_tablegen live under src/generated (or CMAKE_BINARY_DIR/generated)
@@ -45,12 +48,14 @@ target_include_directories(up366-server PRIVATE
   "${UP366_GENERATED_DIR}"
   "${httplib_SOURCE_DIR}"
   "${nlohmann_json_SOURCE_DIR}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../collector/src"
 )
 
 target_link_libraries(up366-server PRIVATE
   pg
   pg_writeback
   Threads::Threads
+  CURL::libcurl
 )
 
 target_compile_options(up366-server PRIVATE -Wall -Wextra -O2)
@@ -60,6 +65,7 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/schema.sql" UP366_SCHEMA_SQL)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0002_system_stats.sql" UP366_MIGRATION_0002_SQL)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0003_sync_progress.sql" UP366_MIGRATION_0003_SQL)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0004_hardening.sql" UP366_MIGRATION_0004_SQL)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0005_assignment_cache.sql" UP366_MIGRATION_0005_SQL)
 configure_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/src/schema_sql.hpp.in"
   "${CMAKE_CURRENT_BINARY_DIR}/generated/schema_sql.hpp"

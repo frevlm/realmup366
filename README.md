@@ -1,14 +1,14 @@
-# UP366 自动采集与格式化中心（C++20 + `frevlm/libpg` + React）
+# UP366 作业中心（C++20 + `frevlm/libpg` + React）
 
-开源仓库 `frevlm/realmup366`：天学网（UP366）题目入库、题型格式化、同步进度监控与多格式导出服务。线上实例 `up366.revlm.com` 经 Cloudflare Proxy 提供服务，并受 Cloudflare Access 保护。
+开源仓库 `frevlm/realmup366` 提供天学网（UP366）作业浏览、按需拉取与多格式导出。线上实例 `up366.revlm.com` 经 Cloudflare Proxy 提供服务，并受 Cloudflare Access 保护。
 
 - **访问地址**：`https://up366.revlm.com/`（受 Cloudflare Access 保护）
 - **后端**：C++20（`frevlm/libpg` v0.4.0 + `cpp-httplib` + `nlohmann/json` + PostgreSQL 18），`systemd` 守护进程 `up366-service`
 - **前端**：React + Vite 构建的静态 SPA，由 Nginx 提供并反代 `/api/` 至 `127.0.0.1:18366`
-- **采集器**：C++20 + libcurl，由 `up366-collector.timer` 每小时扫描已完成任务，通过内网 API 增量入库并刷新导出文件
+- **按需拉取**：后端通过 libcurl 查询已完成作业和拉取所选作业详情，部署流程关闭旧的小时级采集定时器
 
 ## `frevlm/libpg` 特性
-- **`pg::migrate`**：启动时自动执行迁移（`schema.sql`、`0002_system_stats.sql`、`0003_sync_progress.sql`、`0004_hardening.sql`），通过 advisory lock 与 SHA-256 校验记账于 `libpg.migrations`
+- **`pg::migrate`**：启动时自动执行迁移（含 `0005_assignment_cache.sql`），通过 advisory lock 与 SHA-256 校验记账于 `libpg.migrations`
 - **`pg_tablegen`**：CI 针对真实 PostgreSQL 18 生成强类型 `db_tables.hpp` / `db_queries.hpp`，配合零手写 SQL 护栏校验 `backend/src/db.cpp`
 - **`pg::pool` + `pool::transact`**：连接池与事务重试，连接池状态通过 `/api/health` 与 `/api/overview` 暴露
 - **`pg::insert_all`**：导入报告时通过二进制 `COPY` 批量写入题目
@@ -18,17 +18,17 @@
 ```text
 backend/
   CMakeLists.txt    # FetchContent 引入 frevlm/libpg v0.4.0
-  db/               # schema.sql、0002_system_stats.sql、0003_sync_progress.sql、0004_hardening.sql、queries.sql
+  db/               # 数据库迁移与带类型的查询定义
   src/              # HTTP 服务、libpg 封装、题型格式化与导出器
 collector/
-  src/              # UP366 请求、报告 XML 解析、增量入库与进度上报
+  src/              # UP366 请求、报告 XML 解析和独立采集工具
   tests/            # 使用合成题目数据的解析测试
 frontend/
   src/
-    App.jsx         # 进度与题型总览仪表盘（含重格式化与按类型导出）
+    App.jsx         # 作业列表、天学网按需拉取和作业详情
     api.js          # API 封装（支持可选 localStorage up366_api_key -> X-API-Key）
     collector.js    # 一键书签 / Console 同步脚本生成器
-    components/     # ImportModal（同步代码 / JSON / HTML 导入）
+    components/     # 手动导入与统计导出
 deploy/
   up366-service.service
   up366-collector.service
@@ -41,7 +41,10 @@ deploy/
 ## API 概览
 - `GET  /api/health` — 运行状态、连接池与 writeback 指标
 - `GET  /api/overview` — 仪表盘聚合数据（统计、题型分布、同步历史、产出文件列表）
-- `GET  /api/reports?q=&limit=&offset=` — 报告列表
+- `GET  /api/reports?q=&limit=&offset=` — 已保存作业列表
+- `GET  /api/up366/courses` — 天学网课程列表
+- `GET  /api/up366/assignments?courseId=&limit=&offset=` — 选中课程的已完成作业摘要
+- `POST /api/up366/assignments/import?courseId=&studyTaskId=` — 打开一份作业，按需拉取或复用有效缓存，并返回报告 ID
 - `POST /api/reports` — 入库/更新结构化报告 JSON（按 `sourceKey` 去重）
 - `POST /api/reports/import-html` — 导入报告页 HTML，由后端解析入库
 - `GET  /api/reports/:id` — 获取完整报告详情
@@ -69,11 +72,13 @@ deploy/
 
 GitHub Secrets：`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`，以及可选的 `DEPLOY_KNOWN_HOSTS`（未配置时回退至 `ssh-keyscan`）。
 
-## 自动采集
+## 按需拉取作业
 
-服务器需要 libcurl 运行库（Ubuntu 24.04 为 `libcurl4t64`）。将自己的 UP366 网页登录会话保存到服务器的 `/opt/up366/session.json`，文件归服务用户 `ubuntu` 所有，权限设为 `0600`。JSON 格式为 `{"cookie":"<UP366 请求的 Cookie 头值>"}`。首次保存或登录过期后更新此文件，再执行 `sudo systemctl start up366-collector.service` 即可手动运行一次。用 `sudo journalctl -u up366-collector.service -n 30 --no-pager` 查看结果，前端仪表盘显示同步进度。
+首页显示天学网课程的已完成作业，每页 20 份。默认显示第一门课程，也可以切换课程。天学网按课程返回摘要，后端对返回给网页的结果分页。点击「查看作业」才会读取该份作业的试卷详情。详情支持查看错题和导出当前作业。
 
-采集器沿用 `/opt/up366/env` 中的 `UP366_API_KEY`。可在 `/opt/up366/collector.env` 设置 `UP366_SYNC_LIMIT=1` 进行单条验收，或设置 `UP366_REQUEST_DELAY_MS` 调整默认 250 毫秒的请求间隔。任务上报完毕后统一刷新导出文件。没有结构化试卷的任务会计入跳过。
+服务器需要 libcurl 运行库（Ubuntu 24.04 为 `libcurl4t64`）。将自己的 UP366 网页登录会话保存到服务器的 `/opt/up366/session.json`，文件归服务用户 `ubuntu` 所有，权限设为 `0600`。JSON 格式为 `{"cookie":"<UP366 请求的 Cookie 头值>"}`。登录过期后更新此文件即可，后端会在下次请求时读取它。也可在 `/opt/up366/env` 中通过 `UP366_SESSION_FILE` 配置路径。
+
+按需拉取的试卷在服务端缓存 7 天，有效期内重复查看会复用，且查看时不会续期。服务运行时每分钟清理到期缓存，重启时也会清理。缓存内容不进入旧版报告列表或批量导出，已有报告仍可通过原接口访问。手动部署到已有实例时，可用 `sudo systemctl disable --now up366-collector.timer` 关闭旧定时器。
 
 ## 鉴权
 生产站点 `up366.revlm.com` 由 Cloudflare Access 保护。若在 Access 之外直接调用 API，可在服务端 `/opt/up366/env` 中设置：

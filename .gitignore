@@ -13,6 +13,7 @@ backend/CMakeCache.txt
 backend/cmake_install.cmake
 backend/_deps/
 backend/build/
+/backend/src/generated/
 CMakeFiles/
 
 frontend/node_modules/
@@ -23,8 +24,14 @@ dist/
 collector/.profile/
 collector/__pycache__/
 collector/build/
+
+# Local credentials and application data
+.env
+.env.*
+!.env.example
 /session.json
 /collector/session.json
 /collector.env
+/data/
 .up366-profile/
 .DS_Store

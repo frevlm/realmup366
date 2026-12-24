@@ -41,8 +41,10 @@ public:
   HealthStats get_stats();
 
   json list_reports(const std::string& query, int limit, int offset);
+  std::optional<int64_t> cached_report_id(const std::string& cache_key);
+  void delete_expired_assignment_cache();
   std::optional<json> get_report(int64_t id);
-  int64_t upsert_report(const json& payload);
+  int64_t upsert_report(const json& payload, const std::string& cache_key = "");
   bool update_report_meta(int64_t id, const json& patch);
   bool delete_report(int64_t id);
   json list_source_keys();

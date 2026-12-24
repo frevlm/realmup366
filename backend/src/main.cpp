@@ -2,6 +2,7 @@
 #include <cctype>
 #include <chrono>
 #include <csignal>
+#include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -11,12 +12,14 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_set>
 
 #include "db.hpp"
 #include "formatter.hpp"
 #include "httplib.h"
 #include "json.hpp"
+#include "upstream.hpp"
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -184,6 +187,8 @@ void run_guarded(httplib::Response& r, F&& fn) {
     fn();
   } catch (const pg::backlog_full& e) {
     send_err(r, e, 503);
+  } catch (const up366::collector::UpstreamError& e) {
+    send_err(r, e, e.status);
   } catch (const std::invalid_argument& e) {
     send_err(r, e, 400);
   } catch (const pg::error& e) {
@@ -207,10 +212,25 @@ int main() {
   std::string static_dir = env_s("UP366_STATIC_DIR", "/opt/up366/dist");
   fs::path exp_dir = env_s("UP366_EXPORT_DIR", "/opt/up366/data/exports");
   std::string key = env_s("UP366_API_KEY");
+  const auto session_file = env_s("UP366_SESSION_FILE", "/opt/up366/session.json");
+  std::mutex assignment_import;
   if (dsn.empty()) { std::cerr << "UP366_PG_DSN is required\n"; return 1; }
 
   up366::Database db(dsn);
   db.migrate();
+  std::jthread cache_cleanup([&db](std::stop_token stop) {
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    std::unique_lock lock(mutex);
+    while (!stop.stop_requested()) {
+      try {
+        db.delete_expired_assignment_cache();
+      } catch (const std::exception& e) {
+        std::cerr << "[up366-server] assignment cache cleanup failed: " << e.what() << '\n';
+      }
+      wake.wait_for(lock, stop, std::chrono::minutes(1), [] { return false; });
+    }
+  });
   try {
     regen_artifacts(db, exp_dir);
   } catch (const std::exception& e) {
@@ -251,6 +271,41 @@ int main() {
       auto count = req.get_param_value("exportsOnly") == "1" ? 0 : db.reformat_all();
       regen_artifacts(db, exp_dir);
       send_j(r, 200, {{"reformatted", count}});
+    });
+  });
+
+  svr.Get("/api/up366/courses", [&](const httplib::Request& req, httplib::Response& r) {
+    if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
+    run_guarded(r, [&] { send_j(r, 200, up366::collector::list_courses(session_file)); });
+  });
+
+  svr.Get("/api/up366/assignments", [&](const httplib::Request& req, httplib::Response& r) {
+    if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
+    const auto course = parse_i64(req.get_param_value("courseId"));
+    const auto limit = parse_int(req.has_param("limit") ? req.get_param_value("limit") : "20");
+    const auto offset = parse_int(req.has_param("offset") ? req.get_param_value("offset") : "0");
+    if (!course || *course <= 0 || !limit || *limit < 1 || *limit > 50 || !offset || *offset < 0)
+      return send_j(r, 400, {{"error", "无效的课程或分页参数"}});
+    run_guarded(r, [&] {
+      send_j(r, 200, up366::collector::list_assignments(session_file, *course, *limit, *offset));
+    });
+  });
+
+  svr.Post("/api/up366/assignments/import", [&](const httplib::Request& req, httplib::Response& r) {
+    if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
+    const auto course = parse_i64(req.get_param_value("courseId"));
+    const auto task = req.get_param_value("studyTaskId");
+    if (!course || *course <= 0 || task.empty() || task.size() > 256)
+      return send_j(r, 400, {{"error", "无效的课程或作业编号"}});
+    run_guarded(r, [&] {
+      const auto cache_key = "up366-cache:" + std::to_string(*course) + ":" + task;
+      r.set_header("Cache-Control", "no-store");
+      if (const auto id = db.cached_report_id(cache_key)) return send_j(r, 200, {{"id", *id}});
+      const std::unique_lock lock(assignment_import, std::try_to_lock);
+      if (!lock.owns_lock()) return send_j(r, 409, {{"error", "有作业正在拉取，请稍后重试"}});
+      if (const auto id = db.cached_report_id(cache_key)) return send_j(r, 200, {{"id", *id}});
+      auto report = up366::collector::fetch_assignment(session_file, *course, task);
+      send_j(r, 200, {{"id", db.upsert_report(report, cache_key)}});
     });
   });
 
@@ -313,6 +368,7 @@ int main() {
       auto rep = db.get_report(*id);
       if (!rep) return send_j(r, 404, {{"error", "Not found"}});
       db.record_view(*id);
+      r.set_header("Cache-Control", "no-store");
       send_j(r, 200, *rep);
     });
   });
@@ -490,6 +546,7 @@ int main() {
       cors(r);
       std::string fn = up366::sanitize_filename(rep->value("title", "up366")) + (o.only_wrong ? "_wrong" : "") + (!o.include_my_answer ? "_blank" : "") + ext;
       r.set_header("Content-Disposition", "attachment; filename=\"export" + ext + "\"; filename*=UTF-8''" + uenc(fn));
+      r.set_header("Cache-Control", "no-store");
       r.status = 200;
       r.set_content(body, mime);
     });

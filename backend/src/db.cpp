@@ -136,6 +136,7 @@ void Database::migrate() {
       {"0002_system_stats", kMigration0002Sql},
       {"0003_sync_progress", kMigration0003Sql},
       {"0004_hardening", kMigration0004Sql},
+      {"0005_assignment_cache", kMigration0005Sql},
   }});
 }
 
@@ -173,6 +174,18 @@ json Database::list_reports(const std::string& query, int limit, int offset) {
     });
   }
   return {{"items", std::move(items)}, {"total", total}, {"limit", limit}, {"offset", offset}};
+}
+
+std::optional<int64_t> Database::cached_report_id(const std::string& cache_key) {
+  pg::conn c(pool_);
+  auto report = db::cached_report_id(c, cache_key);
+  if (report) return report->id;
+  return std::nullopt;
+}
+
+void Database::delete_expired_assignment_cache() {
+  pg::conn c(pool_);
+  db::delete_expired_assignment_cache(c);
 }
 
 std::optional<json> Database::get_report(int64_t id) {
@@ -227,11 +240,13 @@ std::optional<json> Database::get_report(int64_t id) {
   return out;
 }
 
-int64_t Database::upsert_report(const json& payload) {
+int64_t Database::upsert_report(const json& payload, const std::string& cache_key) {
   if (!payload.is_object()) throw std::invalid_argument("Report payload must be a JSON object");
   std::string title = jstr(payload, "title", "未命名练习报告");
   if (title.empty()) title = "未命名练习报告";
   std::string sk = jstr(payload, "sourceKey"), surl = jstr(payload, "sourceUrl");
+  if (!cache_key.empty()) sk = cache_key;
+  else if (sk.starts_with("up366-cache:")) throw std::invalid_argument("Reserved source key");
   std::string tags = jstr(payload, "tags"), notes = jstr(payload, "notes");
   auto score = jnum(payload, "score"), full_score = jnum(payload, "fullScore");
 
@@ -255,6 +270,7 @@ int64_t Database::upsert_report(const json& payload) {
         .source_key = sk, .title = title, .source_url = surl, .tags = tags, .notes = notes,
         .has_score = score.has_value(), .score = score.value_or(0.0),
         .has_full_score = full_score.has_value(), .full_score = full_score.value_or(0.0),
+        .temporary = !cache_key.empty(),
     }).id;
     db::delete_sections_by_report(c, id);
 

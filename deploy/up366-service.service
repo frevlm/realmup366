@@ -1,5 +1,5 @@
 [Unit]
-Description=UP366 Question Exporter C++20 Backend Service (frevlm/libpg + PostgreSQL)
+Description=UP366 Assignment Service (C++20 + PostgreSQL)
 After=network.target docker.service
 Wants=docker.service
 

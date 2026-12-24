@@ -37,7 +37,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cmake libpq-dev libcurl4-openssl-dev curl
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cmake libpq-dev postgresql-client libcurl4-openssl-dev curl
 
       - name: Build and test C++20 collector
         run: |
@@ -53,7 +53,7 @@ jobs:
           cmake --build /tmp/libpg-build --target pg_tablegen -j "$(nproc)"
 
           mkdir -p backend/src/generated
-          cat backend/db/schema.sql backend/db/0002_system_stats.sql backend/db/0003_sync_progress.sql backend/db/0004_hardening.sql > /tmp/full_schema.sql
+          cat backend/db/schema.sql backend/db/0002_system_stats.sql backend/db/0003_sync_progress.sql backend/db/0004_hardening.sql backend/db/0005_assignment_cache.sql > /tmp/full_schema.sql
           /tmp/libpg-build/pg_tablegen "$CI_PG_DSN" /tmp/full_schema.sql backend/src/generated/db_tables.hpp \
             --namespace db \
             --queries backend/db/queries.sql \
@@ -93,13 +93,25 @@ jobs:
           # Exercise the collector's deferred export contract.
           curl -fsS -X POST 'http://127.0.0.1:18366/api/reports?regen=0' \
             -H 'Content-Type: application/json' \
-            -d '{"sourceKey":"ci-smoke-collector","title":"Collector Test","sections":[{"title":"Listening","questions":[{"number":"1","stem":"Collector Smoke Question"}]}]}' \
+            -d '{"sourceKey":"up366:ci-smoke-collector","title":"Collector Test","sections":[{"title":"Listening","questions":[{"number":"1","stem":"Collector Smoke Question"}]}]}' \
             > /tmp/collector-report.json
           COLLECTOR_ID=$(python3 -c "import json; d = json.load(open('/tmp/collector-report.json')); assert d['autoExported'] is False; print(d['id'])")
+          curl -fsS 'http://127.0.0.1:18366/api/reports?q=Collector&limit=1&offset=0' |
+            python3 -c 'import json, sys; page = json.load(sys.stdin); row, = page["items"]; assert row["questionCount"] == page["total"] == 1 and "sections" not in row'
           ! grep -q 'Collector Smoke Question' /tmp/up366_exports/formatted_all.json || exit 1
           curl -fsS -X POST 'http://127.0.0.1:18366/api/admin/reformat?exportsOnly=1' | grep -q '"reformatted":0'
           grep -q 'Collector Smoke Question' /tmp/up366_exports/formatted_all.json
           curl -fsS -X DELETE "http://127.0.0.1:18366/api/reports/$COLLECTOR_ID" | grep -q '"deleted":true'
+
+          CACHE_ID=$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c \
+            "INSERT INTO reports (source_key, title, cache_expires_at) VALUES ('up366-cache:1:ci-task', 'CI Temporary Assignment', now() + interval '168 hours') RETURNING id")
+          curl -fsS -X POST 'http://127.0.0.1:18366/api/up366/assignments/import?courseId=1&studyTaskId=ci-task' |
+            python3 -c 'import json, sys; assert json.load(sys.stdin)["id"] == int(sys.argv[1])' "$CACHE_ID"
+          curl -fsS 'http://127.0.0.1:18366/api/reports?q=CI%20Temporary%20Assignment' |
+            python3 -c 'import json, sys; assert json.load(sys.stdin)["total"] == 0'
+          psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c \
+            "UPDATE reports SET cache_expires_at = now() WHERE source_key = 'up366-cache:1:ci-task'"
+          test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18366/api/reports/$CACHE_ID")" = 404
 
           # Invalid ID -> 400 and path traversal -> 404
           BAD_ID_CODE=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18366/api/reports/99999999999999999999999")
@@ -244,7 +256,7 @@ jobs:
         run: |
           mkdir -p release-stage/bin release-stage/deploy
           install -m 0755 compiled/backend/build/up366-server compiled/collector/build/up366-collector release-stage/bin/
-          cp deploy/up366-service.service deploy/up366-collector.service deploy/up366-collector.timer release-stage/deploy/
+          cp deploy/up366-service.service release-stage/deploy/
           cp deploy/nginx-up366.revlm.com.conf release-stage/deploy/
           tar -czf up366-linux-x86_64.tar.gz -C release-stage bin dist deploy
           sha256sum up366-linux-x86_64.tar.gz > up366-linux-x86_64.tar.gz.sha256
@@ -368,9 +380,12 @@ jobs:
               if curl -fsS http://127.0.0.1:18366/api/health; then
                 install -m 0755 "$STAGE/bin/up366-collector" /opt/up366/bin/up366-collector.new
                 mv -f /opt/up366/bin/up366-collector.new /opt/up366/bin/up366-collector
-                sudo install -m 0644 "$STAGE/deploy/up366-collector.service" "$STAGE/deploy/up366-collector.timer" /etc/systemd/system/
-                sudo systemctl daemon-reload
-                sudo systemctl enable --now up366-collector.timer
+                if systemctl cat up366-collector.timer >/dev/null 2>&1; then
+                  sudo systemctl disable --now up366-collector.timer
+                fi
+                if systemctl is-active --quiet up366-collector.service; then
+                  sudo systemctl stop up366-collector.service
+                fi
                 echo ""
                 echo "Health check OK!"
                 exit 0

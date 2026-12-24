@@ -1,185 +1,243 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api, getApiKey } from './api.js';
-import ImportModal from './components/ImportModal.jsx';
 
-export default function App() {
-  const [ov, setOv] = useState(null);
-  const [showImport, setShowImport] = useState(false);
-  const [reformatting, setReformatting] = useState(false);
-  const [toast, setToast] = useState(null);
+const PAGE_SIZE = 20;
 
-  const showToast = useCallback((msg, kind = 'info') => {
-    setToast({ msg, kind });
-    setTimeout(() => setToast(null), 3000);
-  }, []);
-
-  const refresh = useCallback(() => {
-    api.overview().then(setOv).catch(() => setOv(null));
-  }, []);
-
-  const handleDownload = async (event) => {
-    const apiKey = getApiKey();
-    if (!apiKey) return;
-    event.preventDefault();
-    try {
-      await api.download(event.currentTarget.href, apiKey);
-    } catch (e) {
-      showToast('下载失败：' + e.message, 'error');
-    }
-  };
-
-  const handleReformat = useCallback(async () => {
-    setReformatting(true);
-    try {
-      const res = await api.reformatAll();
-      const count = res?.reformatted ?? res?.count;
-      showToast(count != null ? `重格式化完成（${count} 题）` : '重格式化完成', 'success');
-      refresh();
-    } catch (e) {
-      showToast(`重格式化失败：${e.message}`, 'error');
-    } finally {
-      setReformatting(false);
-    }
-  }, [refresh, showToast]);
-
+function useRequest(load) {
+  const [result, setResult] = useState(null);
   useEffect(() => {
-    refresh();
-    const id = setInterval(refresh, 5000);
-    return () => clearInterval(id);
-  }, [refresh]);
+    if (!load) return;
+    const controller = new AbortController();
+    load(controller.signal).then(
+      (data) => { if (!controller.signal.aborted) setResult({ load, data }); },
+      (error) => { if (!controller.signal.aborted) setResult({ load, error: error.message }); },
+    );
+    return () => controller.abort();
+  }, [load]);
+  return result?.load === load ? result : null;
+}
 
-  const stats = ov?.stats || {};
-  const wb = ov?.writeback || {};
-  const pool = ov?.pool || {};
-  const kinds = ov?.kinds || [];
-  const runs = ov?.syncRuns || [];
-  const files = ov?.files || [];
-  const latest = runs[0] || null;
-  const pct = latest?.total > 0 ? Math.min(100, Math.round((latest.processed / latest.total) * 100)) : 0;
-  const totalQ = stats.questions || 1;
+function Failure({ message, onRetry }) {
+  return (
+    <div className="list-message">
+      <p role="alert">{message}</p>
+      <button className="btn" onClick={onRetry}>重试</button>
+    </div>
+  );
+}
+
+function AssignmentPage({ result, offset, setOffset, retry, empty, busy, renderItem }) {
+  if (!result) return <p className="list-message" role="status">正在加载作业…</p>;
+  if (result.error) return <Failure message={result.error} onRetry={retry} />;
+
+  const { items, total } = result.data;
+  return (
+    <>
+      {items.length ? <ul className="assignment-list">{items.map(renderItem)}</ul> : (
+        <p className="list-message">{total && offset ? '这一页没有作业' : empty}</p>
+      )}
+      {(total > 0 || offset > 0) && (
+        <footer className="assignment-pagination">
+          <span>共 {total} 份作业 · 第 {Math.floor(offset / PAGE_SIZE) + 1} 页</span>
+          <div className="button-row">
+            <button className="btn" disabled={busy || offset === 0}
+              onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}>上一页</button>
+            <button className="btn" disabled={busy || offset + PAGE_SIZE >= total}
+              onClick={() => setOffset(offset + PAGE_SIZE)}>下一页</button>
+          </div>
+        </footer>
+      )}
+    </>
+  );
+}
+
+function dateLabel(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString('zh-CN');
+}
+
+function scoreLabel({ score, fullScore }) {
+  if (score == null) return '';
+  return fullScore == null ? `${score} 分` : `${score} / ${fullScore} 分`;
+}
+
+function UpstreamAssignments({ onOpen }) {
+  const [courseId, setCourseId] = useState('');
+  const [offset, setOffset] = useState(0);
+  const [courseAttempt, setCourseAttempt] = useState(0);
+  const [pageAttempt, setPageAttempt] = useState(0);
+  const [pending, setPending] = useState(null);
+  const [failure, setFailure] = useState(null);
+  const retryCourses = () => setCourseAttempt((value) => value + 1);
+  const retryPage = () => setPageAttempt((value) => value + 1);
+  const loadCourses = useCallback((signal) => api.listCourses(signal), [courseAttempt]);
+  const courses = useRequest(loadCourses);
+  const choices = courses?.data?.items ?? [];
+  const selectedCourse = courseId || choices[0]?.id;
+  const loadPage = useCallback(
+    (signal) => api.listAssignments({ courseId: selectedCourse, limit: PAGE_SIZE, offset }, signal),
+    [selectedCourse, offset, pageAttempt],
+  );
+  const page = useRequest(selectedCourse ? loadPage : null);
+
+  async function open(taskId) {
+    setPending(taskId);
+    setFailure(null);
+    try {
+      const { id } = await api.openAssignment(selectedCourse, taskId);
+      onOpen(id);
+    } catch (error) {
+      setFailure({ taskId, message: error.message });
+    } finally {
+      setPending(null);
+    }
+  }
 
   return (
-    <div style={{ maxWidth: 1080, margin: '0 auto', padding: '22px 24px 48px' }}>
-      <header className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <h1 style={{ margin: 0, fontSize: 20 }}>UP366 自动采集与格式化中心</h1>
-            <span className="brand-badge">{ov ? `C++20 · libpg · ${ov.uptimeSec}s` : '离线'}</span>
+    <section className="card assignment-panel" aria-label="天学网作业">
+      {!courses && <p className="list-message" role="status">正在加载课程…</p>}
+      {courses?.error && <Failure message={courses.error} onRetry={retryCourses} />}
+      {courses?.data && choices.length === 0 && <p className="list-message">天学网暂无可用课程</p>}
+      {choices.length > 0 && (
+        <>
+          <div className="assignment-toolbar">
+            <label htmlFor="assignment-course">课程</label>
+            <select id="assignment-course" className="field-input" value={selectedCourse} disabled={pending !== null}
+              onChange={(event) => { setCourseId(event.target.value); setOffset(0); setFailure(null); }}>
+              {choices.map((course) => <option key={course.id} value={course.id}>{course.name}</option>)}
+            </select>
+            <button className="btn" disabled={pending !== null} onClick={retryPage}>刷新</button>
           </div>
-          <div style={{ fontSize: 12.5, color: '#64748b', marginTop: 4 }}>
-            <span className={`status-dot${ov ? '' : ' offline'}`} />
-            {latest?.status === 'running'
-              ? `采集中：${latest.processed}/${latest.total} · ${latest.currentItem}`
-              : latest ? `最近同步：${latest.status}（新增 ${latest.synced} / 跳过 ${latest.skipped} / 失败 ${latest.failed}）` : '等待首次自动采集'}
-            {ov && ` · 连接池 ${pool.open}/${pool.idle} · 写回 ${wb.committed}（积压 ${wb.backlog}）`}
-          </div>
-        </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button className="btn btn-sm" disabled={reformatting} onClick={handleReformat}>
-            {reformatting ? '重格式化中...' : '重格式化'}
-          </button>
-          <button className="btn btn-sm" onClick={refresh}>刷新</button>
-          <button className="btn btn-primary btn-sm" onClick={() => setShowImport(true)}>+ 手动导入 / 采集脚本</button>
-        </div>
-      </header>
-
-      <div className="stats-grid">
-        <div className="stat-card"><div className="stat-label">已采集任务</div><div className="stat-value">{stats.reports ?? '—'}</div></div>
-        <div className="stat-card"><div className="stat-label">已格式化题目</div><div className="stat-value">{stats.questions ?? '—'}</div></div>
-        <div className="stat-card"><div className="stat-label">待复习错题</div><div className="stat-value danger">{stats.wrongQuestions ?? '—'}</div></div>
-        <div className="stat-card"><div className="stat-label">自动产出文件</div><div className="stat-value">{files.length}</div></div>
-      </div>
-
-      <section className="card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-          <h2 style={{ margin: 0, fontSize: 16 }}>实时采集进度</h2>
-          {latest && <span className={`q-badge${latest.status === 'error' ? ' wrong' : ''}`}>{latest.status} · {pct}%</span>}
-        </div>
-        {latest ? (
-          <>
-            <div style={{ height: 10, background: '#e2e8f0', borderRadius: 99, overflow: 'hidden', marginBottom: 10 }}>
-              <div style={{ height: '100%', width: `${pct}%`, background: latest.status === 'error' ? '#dc2626' : '#2563eb', transition: 'width .25s' }} />
-            </div>
-            <div style={{ fontSize: 12.5, color: '#475569', display: 'flex', gap: 14, flexWrap: 'wrap', marginBottom: runs.length > 1 ? 10 : 0 }}>
-              <span>进度 {latest.processed}/{latest.total}</span>
-              <span>新增 {latest.synced}</span>
-              <span>跳过 {latest.skipped}</span>
-              <span style={{ color: latest.failed ? '#dc2626' : undefined }}>失败 {latest.failed}</span>
-              {latest.currentItem && <span>当前：{latest.currentItem}</span>}
-              {latest.message && <span>{latest.message}</span>}
-            </div>
-            {runs.length > 1 && (
-              <div style={{ display: 'grid', gap: 4, borderTop: '1px solid #e2e8f0', paddingTop: 8 }}>
-                {runs.slice(1, 6).map((r) => (
-                  <div key={r.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#64748b' }}>
-                    <span>#{r.id} · {r.status} · {r.processed}/{r.total}（+{r.synced} / 跳过 {r.skipped} / 失败 {r.failed}）</span>
-                    <span>{r.updatedAt}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </>
-        ) : (
-          <div style={{ fontSize: 13, color: '#64748b' }}>通过采集端上报进度或使用右上角「手动导入 / 采集脚本」同步后，状态会每 5 秒自动刷新在这里。</div>
-        )}
-      </section>
-
-      <section className="card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
-          <h2 style={{ margin: 0, fontSize: 16 }}>题型总览与按类型导出</h2>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <a className="btn btn-primary btn-sm" href={api.formattedExportUrl('json')} onClick={handleDownload}>全部 JSON</a>
-            <a className="btn btn-sm" href={api.formattedExportUrl('md')} onClick={handleDownload}>全部 MD</a>
-            <a className="btn btn-sm" href={api.formattedExportUrl('tsv')} onClick={handleDownload}>全部 Anki TSV</a>
-            <a className="btn btn-danger btn-sm" href={api.formattedExportUrl('md', { wrong: true })} onClick={handleDownload}>仅错题 MD</a>
-            <a className="btn btn-danger btn-sm" href={api.formattedExportUrl('html', { wrong: true })} onClick={handleDownload}>仅错题 PDF(HTML)</a>
-          </div>
-        </div>
-        {kinds.length === 0 ? (
-          <div className="empty-state" style={{ padding: 24 }}>暂无已格式化题目</div>
-        ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(260px,1fr))', gap: 10 }}>
-            {kinds.map((k) => {
-              const share = Math.round((k.total / totalQ) * 100);
+          <AssignmentPage result={page} offset={offset} setOffset={setOffset} retry={retryPage}
+            empty="这门课程暂无已完成作业" busy={pending !== null} renderItem={(task) => {
+              const timestamp = task.studyDate > 0 && task.studyDate < 1e12 ? task.studyDate * 1000 : task.studyDate;
+              const date = dateLabel(timestamp);
               return (
-                <div key={k.kind} style={{ border: '1px solid #e2e8f0', borderRadius: 9, padding: 12, background: '#f8fafc' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-                    <strong>{k.label}</strong>
-                    <span style={{ fontSize: 12, color: '#64748b' }}>{k.total} 题 ({share}%)</span>
+                <li className="assignment-row" key={task.id}>
+                  <div>
+                    <strong>{task.title}</strong>
+                    {date && <div className="assignment-meta">{date}</div>}
+                    {failure?.taskId === task.id && <div className="assignment-error" role="alert">{failure.message}</div>}
                   </div>
-                  <div style={{ height: 6, background: '#e2e8f0', borderRadius: 99, margin: '7px 0', overflow: 'hidden' }}>
-                    <div style={{ height: '100%', width: `${share}%`, background: '#2563eb' }} />
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
-                    <span style={{ color: k.wrong ? '#dc2626' : '#64748b' }}>错题 {k.wrong}</span>
-                    <div style={{ display: 'flex', gap: 5 }}>
-                      <a className="btn btn-sm" style={{ padding: '2px 7px', fontSize: 11.5 }} href={api.formattedExportUrl('json', { kind: k.kind })} onClick={handleDownload}>JSON</a>
-                      <a className="btn btn-sm" style={{ padding: '2px 7px', fontSize: 11.5 }} href={api.formattedExportUrl('md', { kind: k.kind })} onClick={handleDownload}>MD</a>
-                    </div>
-                  </div>
-                </div>
+                  <button className="btn btn-primary" disabled={pending !== null} onClick={() => open(task.id)}>
+                    {pending === task.id ? '正在打开…' : '查看作业'}
+                  </button>
+                </li>
               );
-            })}
-          </div>
-        )}
-      </section>
+            }}
+          />
+        </>
+      )}
+    </section>
+  );
+}
 
-      <section className="card">
-        <h2 style={{ margin: '0 0 10px', fontSize: 16 }}>自动产出文件（{files.length}）</h2>
-        {files.length === 0 ? <div style={{ fontSize: 13, color: '#64748b' }}>入库题目后自动生成全量 JSON / MD / HTML / TSV 及分题型文件。</div> : (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(290px,1fr))', gap: 6 }}>
-            {files.map((f) => (
-              <div key={f.name} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '7px 10px', background: '#f8fafc', borderRadius: 7, fontSize: 12.5 }}>
-                <span><code>{f.name}</code> <span style={{ color: '#64748b' }}>({f.size}B)</span></span>
-                <a className="btn btn-sm" style={{ padding: '2px 8px', fontSize: 11.5 }} href={f.url} onClick={handleDownload}>下载</a>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+function AssignmentDetail({ id, onBack }) {
+  const [attempt, setAttempt] = useState(0);
+  const [onlyWrong, setOnlyWrong] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
+  const load = useCallback((signal) => api.getReport(id, signal), [id, attempt]);
+  const result = useRequest(load);
+  const report = result?.data;
+  const sections = report?.sections.map((section) => ({
+    ...section, questions: onlyWrong ? section.questions.filter((question) => question.isWrong) : section.questions,
+  })).filter((section) => section.questions.length) ?? [];
 
-      {showImport && <ImportModal onClose={() => setShowImport(false)} onToast={showToast} onImported={refresh} />}
-      {toast && <div className={`toast ${toast.kind}`}>{toast.msg}</div>}
-    </div>
+  async function handleDownload(event) {
+    const key = getApiKey();
+    if (!key) return;
+    event.preventDefault();
+    setDownloadError('');
+    try {
+      await api.download(event.currentTarget.href, key);
+    } catch (error) {
+      setDownloadError(error.message);
+    }
+  }
+
+  return (
+    <>
+      <button className="btn back-button" onClick={onBack}>← 返回作业列表</button>
+      {!result && <p className="card" role="status">正在读取作业…</p>}
+      {result?.error && <section className="card"><Failure message={result.error}
+        onRetry={() => setAttempt((value) => value + 1)} /></section>}
+      {report && (
+        <>
+          <header className="card assignment-header">
+            <div>
+              <h1>{report.title}</h1>
+              <p>{[`${report.questionCount} 题`, `${report.wrongCount} 道错题`, scoreLabel(report), report.tags].filter(Boolean).join(' · ')}</p>
+            </div>
+            <div className="button-row" aria-label="导出当前作业">
+              {['md', 'html', 'json', 'tsv'].map((format) => (
+                <a className="btn" key={format} href={api.reportExportUrl(id, format, onlyWrong)} onClick={handleDownload}>
+                  导出 {format.toUpperCase()}
+                </a>
+              ))}
+            </div>
+            {downloadError && <div className="assignment-error" role="alert">{downloadError}</div>}
+          </header>
+          <div className="seg detail-filter" aria-label="筛选作业题目">
+            <button className={onlyWrong ? '' : 'active'} aria-pressed={!onlyWrong} onClick={() => setOnlyWrong(false)}>全部题目</button>
+            <button className={onlyWrong ? 'active' : ''} aria-pressed={onlyWrong} onClick={() => setOnlyWrong(true)}>仅错题</button>
+          </div>
+          {!sections.length && <p className="card list-message">{onlyWrong ? '这份作业没有错题' : '这份作业暂无题目'}</p>}
+          {sections.map((section, index) => (
+            <section className="card question-section" key={index}>
+              <h2>{section.title || '题目'}</h2>
+              {section.questions.map((question) => (
+                <article className="question-item" key={question.id}>
+                  <h3>
+                    {[question.number, question.kindLabel || question.type, scoreLabel(question)].filter(Boolean).join(' · ')}
+                    {question.isWrong && <span className="q-badge wrong">错题</span>}
+                  </h3>
+                  {question.stem && <p className="question-text">{question.stem}</p>}
+                  {question.options.length > 0 && (
+                    <ul className="question-options">{question.options.map((option, optionIndex) => (
+                      <li key={optionIndex}>
+                        {typeof option === 'string' ? option : [option?.label, option?.content].filter(Boolean).join(' ')}
+                      </li>
+                    ))}</ul>
+                  )}
+                  {(question.answer || question.analysis || question.transcript) && (
+                    <details>
+                      <summary>查看答案与解析</summary>
+                      {question.answer && <p className="question-text"><strong>答案</strong>{'\n'}{question.answer}</p>}
+                      {question.analysis && <p className="question-text"><strong>解析</strong>{'\n'}{question.analysis}</p>}
+                      {question.transcript && <p className="question-text"><strong>听力原文</strong>{'\n'}{question.transcript}</p>}
+                    </details>
+                  )}
+                </article>
+              ))}
+            </section>
+          ))}
+        </>
+      )}
+    </>
+  );
+}
+
+export default function App() {
+  const [reportId, setReportId] = useState(null);
+
+  function openReport(id) {
+    setReportId(id);
+    window.scrollTo(0, 0);
+  }
+
+  return (
+    <main className="assignment-app">
+      <div hidden={reportId !== null}>
+        <header className="assignment-header">
+          <div>
+            <p>UP366</p>
+            <h1>作业列表</h1>
+          </div>
+        </header>
+        <UpstreamAssignments onOpen={openReport} />
+      </div>
+      {reportId !== null && <AssignmentDetail key={reportId} id={reportId} onBack={() => setReportId(null)} />}
+    </main>
   );
 }
