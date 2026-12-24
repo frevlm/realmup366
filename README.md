@@ -5,6 +5,7 @@
 - **访问地址**：`https://up366.revlm.com/`（受 Cloudflare Access 保护）
 - **后端**：C++20（`frevlm/libpg` v0.4.0 + `cpp-httplib` + `nlohmann/json` + PostgreSQL 18），`systemd` 守护进程 `up366-service`
 - **前端**：React + Vite 构建的静态 SPA，由 Nginx 提供并反代 `/api/` 至 `127.0.0.1:18366`
+- **采集器**：C++20 + libcurl，由 `up366-collector.timer` 每小时扫描已完成任务，通过内网 API 增量入库并刷新导出文件
 
 ## `frevlm/libpg` 特性
 - **`pg::migrate`**：启动时自动执行迁移（`schema.sql`、`0002_system_stats.sql`、`0003_sync_progress.sql`、`0004_hardening.sql`），通过 advisory lock 与 SHA-256 校验记账于 `libpg.migrations`
@@ -19,6 +20,9 @@ backend/
   CMakeLists.txt    # FetchContent 引入 frevlm/libpg v0.4.0
   db/               # schema.sql、0002_system_stats.sql、0003_sync_progress.sql、0004_hardening.sql、queries.sql
   src/              # HTTP 服务、libpg 封装、题型格式化与导出器
+collector/
+  src/              # UP366 请求、报告 XML 解析、增量入库与进度上报
+  tests/            # 使用合成题目数据的解析测试
 frontend/
   src/
     App.jsx         # 进度与题型总览仪表盘（含重格式化与按类型导出）
@@ -27,6 +31,8 @@ frontend/
     components/     # ImportModal（同步代码 / JSON / HTML 导入）
 deploy/
   up366-service.service
+  up366-collector.service
+  up366-collector.timer
   nginx-up366.revlm.com.conf
 .github/workflows/
   release.yml       # 代码生成、构建、冒烟测试、打包与二进制发布
@@ -58,10 +64,16 @@ deploy/
 1. 启动 PostgreSQL 18 服务，合并迁移后执行 `pg_tablegen` 与零手写 SQL 护栏检查，编译 C++20 服务端；
 2. 运行冒烟测试（健康检查、非法 ID `400`、路径穿越 `404`、入库、`overview`、`sync/progress`、`reformat`、`exports`、`writeback` flush、`PATCH`、`DELETE`）；
 3. 构建 React + Vite 前端；
-4. 仅打包二进制与部署配置（`bin/up366-server`、`dist/`、`deploy/`）生成 `up366-linux-x86_64.tar.gz` 与 SHA-256（不含源码）；
+4. 打包 `bin/up366-server`、`bin/up366-collector`、`dist/` 与 `deploy/`，生成二进制发布包及其 SHA-256 校验文件；
 5. 通过 SSH 上传至远端 `mktemp -d` 临时目录，校验 SHA-256，保留 `up366-server.prev` 与 `dist.prev`，原子替换并重启服务；若健康检查失败自动回滚。
 
 GitHub Secrets：`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`，以及可选的 `DEPLOY_KNOWN_HOSTS`（未配置时回退至 `ssh-keyscan`）。
+
+## 自动采集
+
+服务器需要 libcurl 运行库（Ubuntu 24.04 为 `libcurl4t64`）。将自己的 UP366 网页登录会话保存到服务器的 `/opt/up366/session.json`，文件归服务用户 `ubuntu` 所有，权限设为 `0600`。JSON 格式为 `{"cookie":"<UP366 请求的 Cookie 头值>"}`。首次保存或登录过期后更新此文件，再执行 `sudo systemctl start up366-collector.service` 即可手动运行一次。用 `sudo journalctl -u up366-collector.service -n 30 --no-pager` 查看结果，前端仪表盘显示同步进度。
+
+采集器沿用 `/opt/up366/env` 中的 `UP366_API_KEY`。可在 `/opt/up366/collector.env` 设置 `UP366_SYNC_LIMIT=1` 进行单条验收，或设置 `UP366_REQUEST_DELAY_MS` 调整默认 250 毫秒的请求间隔。任务上报完毕后统一刷新导出文件。没有结构化试卷的任务会计入跳过。
 
 ## 鉴权
 生产站点 `up366.revlm.com` 由 Cloudflare Access 保护。若在 Access 之外直接调用 API，可在服务端 `/opt/up366/env` 中设置：

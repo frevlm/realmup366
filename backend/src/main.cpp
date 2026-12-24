@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -150,6 +151,8 @@ json fetch_all_formatted(up366::Database& db, const std::string& kind, bool only
 }
 
 void regen_artifacts(up366::Database& db, const fs::path& exp_dir) {
+  static std::mutex export_mutex;
+  const std::lock_guard lock(export_mutex);
   fs::create_directories(exp_dir);
   auto all_q = fetch_all_formatted(db, "", false);
   write_file_atomic(exp_dir / "formatted_all.json", all_q.dump(2));
@@ -257,7 +260,7 @@ int main() {
   svr.Post("/api/admin/reformat", [&](const httplib::Request& req, httplib::Response& r) {
     if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
     run_guarded(r, [&] {
-      auto count = db.reformat_all();
+      auto count = req.get_param_value("exportsOnly") == "1" ? 0 : db.reformat_all();
       regen_artifacts(db, exp_dir);
       send_j(r, 200, {{"reformatted", count}});
     });
@@ -287,8 +290,9 @@ int main() {
     if (!body.is_object()) return send_j(r, 400, {{"error", "Invalid JSON"}});
     run_guarded(r, [&] {
       auto id = db.upsert_report(body);
-      regen_artifacts(db, exp_dir);
-      send_j(r, 201, {{"id", id}, {"autoExported", true}, {"report", db.get_report(id).value_or(json::object())}});
+      bool auto_export = req.get_param_value("regen") != "0";
+      if (auto_export) regen_artifacts(db, exp_dir);
+      send_j(r, 201, {{"id", id}, {"autoExported", auto_export}, {"report", db.get_report(id).value_or(json::object())}});
     });
   });
 

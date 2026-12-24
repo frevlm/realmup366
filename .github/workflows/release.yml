@@ -34,10 +34,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install build dependencies (CMake, libpq-dev)
+      - name: Install build dependencies
         run: |
           sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cmake libpq-dev curl
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cmake libpq-dev libcurl4-openssl-dev curl
+
+      - name: Build and test C++20 collector
+        run: |
+          cmake -S collector -B collector/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build collector/build -j "$(nproc)"
+          ctest --test-dir collector/build --output-on-failure
+          strip collector/build/up366-collector
 
       - name: Build frevlm/libpg pg_tablegen and generate typed headers
         run: |
@@ -82,6 +89,17 @@ jobs:
 
           curl -fsS http://127.0.0.1:18366/api/health | tee /tmp/health.json
           grep -q '"dbDriver":"frevlm/libpg"' /tmp/health.json
+
+          # Exercise the collector's deferred export contract.
+          curl -fsS -X POST 'http://127.0.0.1:18366/api/reports?regen=0' \
+            -H 'Content-Type: application/json' \
+            -d '{"sourceKey":"ci-smoke-collector","title":"Collector Test","sections":[{"title":"Listening","questions":[{"number":"1","stem":"Collector Smoke Question"}]}]}' \
+            > /tmp/collector-report.json
+          COLLECTOR_ID=$(python3 -c "import json; d = json.load(open('/tmp/collector-report.json')); assert d['autoExported'] is False; print(d['id'])")
+          ! grep -q 'Collector Smoke Question' /tmp/up366_exports/formatted_all.json || exit 1
+          curl -fsS -X POST 'http://127.0.0.1:18366/api/admin/reformat?exportsOnly=1' | grep -q '"reformatted":0'
+          grep -q 'Collector Smoke Question' /tmp/up366_exports/formatted_all.json
+          curl -fsS -X DELETE "http://127.0.0.1:18366/api/reports/$COLLECTOR_ID" | grep -q '"deleted":true'
 
           # Invalid ID -> 400 and path traversal -> 404
           BAD_ID_CODE=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18366/api/reports/99999999999999999999999")
@@ -145,11 +163,13 @@ jobs:
           curl -fsS -X DELETE "http://127.0.0.1:18366/api/reports/$ID" | grep -q '"deleted":true'
           echo "All libpg smoke tests passed!"
 
-      - name: Upload compiled backend binary
+      - name: Upload compiled backend and collector
         uses: actions/upload-artifact@v4
         with:
           name: backend-bin
-          path: backend/build/up366-server
+          path: |
+            backend/build/up366-server
+            collector/build/up366-collector
           if-no-files-found: error
 
   build-frontend:
@@ -188,7 +208,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: backend-bin
-          path: release-stage/bin
+          path: compiled
 
       - uses: actions/download-artifact@v4
         with:
@@ -197,9 +217,9 @@ jobs:
 
       - name: Create binary-only release tarball (no source code)
         run: |
-          chmod +x release-stage/bin/up366-server
-          mkdir -p release-stage/deploy
-          cp deploy/up366-service.service release-stage/deploy/
+          mkdir -p release-stage/bin release-stage/deploy
+          install -m 0755 compiled/backend/build/up366-server compiled/collector/build/up366-collector release-stage/bin/
+          cp deploy/up366-service.service deploy/up366-collector.service deploy/up366-collector.timer release-stage/deploy/
           cp deploy/nginx-up366.revlm.com.conf release-stage/deploy/
           tar -czf up366-linux-x86_64.tar.gz -C release-stage bin dist deploy
           sha256sum up366-linux-x86_64.tar.gz > up366-linux-x86_64.tar.gz.sha256
@@ -321,6 +341,11 @@ jobs:
 
             for i in $(seq 1 20); do
               if curl -fsS http://127.0.0.1:18366/api/health; then
+                install -m 0755 "$STAGE/bin/up366-collector" /opt/up366/bin/up366-collector.new
+                mv -f /opt/up366/bin/up366-collector.new /opt/up366/bin/up366-collector
+                sudo install -m 0644 "$STAGE/deploy/up366-collector.service" "$STAGE/deploy/up366-collector.timer" /etc/systemd/system/
+                sudo systemctl daemon-reload
+                sudo systemctl enable --now up366-collector.timer
                 echo ""
                 echo "Health check OK!"
                 exit 0

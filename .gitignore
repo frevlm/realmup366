@@ -23,5 +23,8 @@ dist/
 collector/.profile/
 collector/__pycache__/
 collector/build/
+/session.json
+/collector/session.json
+/collector.env
 .up366-profile/
 .DS_Store
