@@ -143,16 +143,22 @@ struct TaskItem {
   int64_t study_date = 0;
 };
 
+const json& upstream_result(const json& response) {
+  static const json empty = json::object();
+  const auto result = response.find("result");
+  return result != response.end() && result->is_object() ? *result : empty;
+}
+
 bool is_auth_failure(const HttpResp& resp, const json& j) {
   if (resp.status == 401 || resp.status == 403) return true;
-  if (!j.is_object() || !j.contains("result") || !j["result"].is_object()) return false;
-  const auto& result = j["result"];
+  const auto& result = upstream_result(j);
   if (!result.contains("code") || !result["code"].is_number_integer()) return false;
   int code = result["code"].get<int>();
-  if (code == -21 || code == 401 || code == 403 || code == -1 || code == 10001 || code == 10002) return true;
+  if (code == -21 || code == 401 || code == 403 || code == 10001 || code == 10002) return true;
   if (!result.contains("msg") || !result["msg"].is_string()) return false;
   std::string msg = result["msg"].get<std::string>();
-  if (msg.find("登录") != std::string::npos || msg.find("login") != std::string::npos ||
+  if (msg.find("登录") != std::string::npos || msg.find("登陆") != std::string::npos ||
+      msg.find("login") != std::string::npos ||
       msg.find("auth") != std::string::npos || msg.find("captcha") != std::string::npos ||
       msg.find("验证") != std::string::npos) {
     return code != 0;
@@ -213,9 +219,8 @@ void update_progress(CurlClient& cli,
 }
 
 bool upstream_ok(const json& response) {
-  auto result = response.find("result");
-  return result != response.end() && result->is_object() &&
-         result->contains("code") && (*result)["code"] == 0 &&
+  const auto& result = upstream_result(response);
+  return result.contains("code") && result["code"] == 0 &&
          response.contains("data") && response["data"].is_object();
 }
 
@@ -357,7 +362,11 @@ int collect() {
     std::string title;
     if (!upstream_ok(report)) {
       ++failed;
-      std::cerr << "[up366-collector] report request failed, HTTP " << response.status << '\n';
+      std::cerr << "[up366-collector] report request failed, HTTP " << response.status;
+      const auto& result = upstream_result(report);
+      if (result.contains("code") && result["code"].is_number_integer())
+        std::cerr << ", UP366 code " << result["code"];
+      std::cerr << '\n';
     } else {
       const auto& data = report["data"];
       if (data.contains("studyTaskName") && data["studyTaskName"].is_string())
