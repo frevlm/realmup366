@@ -1,10 +1,13 @@
 #include "upstream.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <sys/stat.h>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -139,7 +142,8 @@ std::string load_cookie(const std::string& path) {
 }
 
 json post(CurlClient& client, const std::string& cookie, const std::string& url,
-          const std::string& form, const std::string& origin, const std::string& error) {
+          const std::string& form, const std::string& origin, const std::string& error,
+          json::value_t data_type = json::value_t::object) {
   const auto response = client.post_form(url, form, origin, cookie);
   auto body = json::parse(response.body, nullptr, false);
   if (is_auth_failure(response, body))
@@ -148,7 +152,7 @@ json post(CurlClient& client, const std::string& cookie, const std::string& url,
     throw UpstreamError(429, "天学网请求过于频繁，请稍后重试");
   const auto& result = upstream_result(body);
   if (response.result != CURLE_OK || response.status != 200 || !result.contains("code") ||
-      result["code"] != 0 || !body.contains("data") || !body["data"].is_object())
+      result["code"] != 0 || !body.contains("data") || body["data"].type() != data_type)
     throw UpstreamError(502, error);
   return body;
 }
@@ -166,6 +170,23 @@ std::string text_field(const json& item, const char* key) {
 void require_list(const json& data, const char* key) {
   if (!data.contains(key) || !data[key].is_array())
     throw UpstreamError(502, "天学网返回的列表格式有误");
+}
+
+std::string id_field(const json& item, const char* key) {
+  if (auto id = text_field(item, key); !id.empty()) return id;
+  const auto id = integer_field(item, key);
+  return id > 0 ? std::to_string(id) : "";
+}
+
+std::string date_param(int64_t timestamp, std::chrono::days padding) {
+  using namespace std::chrono;
+  const auto seconds_since_epoch = timestamp >= 1'000'000'000'000 ? timestamp / 1000 : timestamp;
+  // The student portal's calendar uses China Standard Time (UTC+8).
+  const year_month_day date{floor<days>(sys_seconds{seconds{seconds_since_epoch}} + hours{8}) + padding};
+  std::ostringstream formatted;
+  formatted << std::setfill('0') << std::setw(4) << int(date.year()) << '-'
+            << std::setw(2) << unsigned(date.month()) << '-' << std::setw(2) << unsigned(date.day());
+  return formatted.str();
 }
 
 } // namespace
@@ -201,15 +222,15 @@ json list_assignments(const std::string& session_file, int64_t course_id, int li
   };
   std::vector<Assignment> assignments;
   std::unordered_set<std::string> seen;
+  const auto course_param = std::to_string(course_id);
   for (const auto& item : response["data"]["finishedList"]) {
-    auto id = text_field(item, "studyTaskId");
-    const auto numeric_id = integer_field(item, "studyTaskId");
-    if (id.empty() && numeric_id > 0) id = std::to_string(numeric_id);
+    const auto item_course = id_field(item, "courseId");
+    if (!item_course.empty() && item_course != course_param) continue;
+    auto id = id_field(item, "studyTaskId");
     if (id.empty() || !seen.insert(id).second) continue;
     auto title = text_field(item, "studyTaskName");
     if (title.empty()) title = text_field(item, "jobName");
     if (title.empty()) title = text_field(item, "title");
-    if (title.empty()) title = "作业 " + id;
     assignments.push_back({std::move(id), std::move(title), integer_field(item, "studyDate")});
   }
   std::sort(assignments.begin(), assignments.end(), [](const Assignment& a, const Assignment& b) {
@@ -217,10 +238,40 @@ json list_assignments(const std::string& session_file, int64_t course_id, int li
     return a.id < b.id;
   });
 
-  json items = json::array();
-  for (size_t i = static_cast<size_t>(offset); i < assignments.size() && items.size() < static_cast<size_t>(limit); ++i) {
+  const auto start = std::min(static_cast<size_t>(offset), assignments.size());
+  const auto end = std::min(start + static_cast<size_t>(limit), assignments.size());
+  int64_t earliest = 0, latest = 0;
+  for (size_t i = start; i < end; ++i) {
     const auto& task = assignments[i];
-    items.push_back({{"id", task.id}, {"title", task.title}, {"studyDate", task.study_date}});
+    if (!task.title.empty() || task.study_date <= 0) continue;
+    if (!earliest || task.study_date < earliest) earliest = task.study_date;
+    latest = std::max(latest, task.study_date);
+  }
+
+  std::unordered_map<std::string, std::string> titles;
+  if (earliest) {
+    // Completion dates can differ from the dates used in the course catalog.
+    constexpr auto padding = std::chrono::days{7};
+    const auto catalog = post(client, cookie, "https://studytask-api.up366.cn/client/student/all/course/range/job",
+                              "courseId=" + course_param + "&beginTime=" + date_param(earliest, -padding) +
+                                  "&endTime=" + date_param(latest, padding),
+                              "https://student.up366.cn", "读取天学网作业标题失败", json::value_t::array);
+    for (const auto& item : catalog["data"]) {
+      auto id = id_field(item, "jobId");
+      auto title = text_field(item, "jobName");
+      if (!id.empty() && !title.empty()) titles.try_emplace(std::move(id), std::move(title));
+    }
+  }
+
+  json items = json::array();
+  for (size_t i = start; i < end; ++i) {
+    const auto& task = assignments[i];
+    auto title = task.title;
+    if (title.empty()) {
+      const auto match = titles.find(task.id);
+      title = match != titles.end() ? match->second : "未命名作业";
+    }
+    items.push_back({{"id", task.id}, {"title", std::move(title)}, {"studyDate", task.study_date}});
   }
   return {{"items", std::move(items)}, {"total", assignments.size()}};
 }
@@ -237,7 +288,7 @@ json fetch_assignment(const std::string& session_file, int64_t course_id, const 
   const auto form = query + "&uid=" + std::to_string(uid) + "&batchId=&resetQuestionNo2=0";
   const auto report = post(client, cookie, "https://user-report-api.up366.cn/client/user/study-task/task-test/report-v2",
                            form, "https://report1.up366.cn", "拉取天学网作业详情失败");
-  auto payload = parse_report_v2(report, task_id, "作业 " + task_id,
+  auto payload = parse_report_v2(report, task_id, "未命名作业",
       "https://report1.up366.cn/#/report1-html/studytask-student-general-pc?" + query);
   if (!payload) throw UpstreamError(422, "这份作业没有可导入的结构化试卷");
   return std::move(*payload);
