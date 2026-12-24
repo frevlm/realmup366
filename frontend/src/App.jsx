@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { api } from './api.js';
+import { api, getApiKey } from './api.js';
 import ImportModal from './components/ImportModal.jsx';
 
 export default function App() {
@@ -16,6 +16,17 @@ export default function App() {
   const refresh = useCallback(() => {
     api.overview().then(setOv).catch(() => setOv(null));
   }, []);
+
+  const handleDownload = async (event) => {
+    const apiKey = getApiKey();
+    if (!apiKey) return;
+    event.preventDefault();
+    try {
+      await api.download(event.currentTarget.href, apiKey);
+    } catch (e) {
+      showToast('下载失败：' + e.message, 'error');
+    }
+  };
 
   const handleReformat = useCallback(async () => {
     setReformatting(true);
@@ -117,11 +128,11 @@ export default function App() {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
           <h2 style={{ margin: 0, fontSize: 16 }}>题型总览与按类型导出</h2>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <a className="btn btn-primary btn-sm" href={api.formattedExportUrl('json')}>全部 JSON</a>
-            <a className="btn btn-sm" href={api.formattedExportUrl('md')}>全部 MD</a>
-            <a className="btn btn-sm" href={api.formattedExportUrl('tsv')}>全部 Anki TSV</a>
-            <a className="btn btn-danger btn-sm" href={api.formattedExportUrl('md', { wrong: true })}>仅错题 MD</a>
-            <a className="btn btn-danger btn-sm" href={api.formattedExportUrl('html', { wrong: true })}>仅错题 PDF(HTML)</a>
+            <a className="btn btn-primary btn-sm" href={api.formattedExportUrl('json')} onClick={handleDownload}>全部 JSON</a>
+            <a className="btn btn-sm" href={api.formattedExportUrl('md')} onClick={handleDownload}>全部 MD</a>
+            <a className="btn btn-sm" href={api.formattedExportUrl('tsv')} onClick={handleDownload}>全部 Anki TSV</a>
+            <a className="btn btn-danger btn-sm" href={api.formattedExportUrl('md', { wrong: true })} onClick={handleDownload}>仅错题 MD</a>
+            <a className="btn btn-danger btn-sm" href={api.formattedExportUrl('html', { wrong: true })} onClick={handleDownload}>仅错题 PDF(HTML)</a>
           </div>
         </div>
         {kinds.length === 0 ? (
@@ -142,8 +153,8 @@ export default function App() {
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
                     <span style={{ color: k.wrong ? '#dc2626' : '#64748b' }}>错题 {k.wrong}</span>
                     <div style={{ display: 'flex', gap: 5 }}>
-                      <a className="btn btn-sm" style={{ padding: '2px 7px', fontSize: 11.5 }} href={api.formattedExportUrl('json', { kind: k.kind })}>JSON</a>
-                      <a className="btn btn-sm" style={{ padding: '2px 7px', fontSize: 11.5 }} href={api.formattedExportUrl('md', { kind: k.kind })}>MD</a>
+                      <a className="btn btn-sm" style={{ padding: '2px 7px', fontSize: 11.5 }} href={api.formattedExportUrl('json', { kind: k.kind })} onClick={handleDownload}>JSON</a>
+                      <a className="btn btn-sm" style={{ padding: '2px 7px', fontSize: 11.5 }} href={api.formattedExportUrl('md', { kind: k.kind })} onClick={handleDownload}>MD</a>
                     </div>
                   </div>
                 </div>
@@ -160,7 +171,7 @@ export default function App() {
             {files.map((f) => (
               <div key={f.name} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '7px 10px', background: '#f8fafc', borderRadius: 7, fontSize: 12.5 }}>
                 <span><code>{f.name}</code> <span style={{ color: '#64748b' }}>({f.size}B)</span></span>
-                <a className="btn btn-sm" style={{ padding: '2px 8px', fontSize: 11.5 }} href={f.url}>下载</a>
+                <a className="btn btn-sm" style={{ padding: '2px 8px', fontSize: 11.5 }} href={f.url} onClick={handleDownload}>下载</a>
               </div>
             ))}
           </div>

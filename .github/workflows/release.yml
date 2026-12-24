@@ -123,6 +123,31 @@ jobs:
           curl -fsS "http://127.0.0.1:18366/api/exports" | grep -q "kind_fill_blank.json"
           curl -fsS "http://127.0.0.1:18366/api/exports/formatted?format=json&kind=fill_blank" | grep -q "fill_blank"
           curl -fsS "http://127.0.0.1:18366/api/questions?kind=fill_blank&wrong=1" | grep -q "good"
+          curl -fsS "http://127.0.0.1:18366/api/questions/wrong?kind=fill_blank&q=good&wrong=0" \
+            | python3 -c 'import json,sys; items=json.load(sys.stdin)["items"]; assert len(items) == 1 and items[0]["isWrong"]'
+          python3 - <<'PY'
+          import json
+          from urllib.request import Request, urlopen
+
+          base = "http://127.0.0.1:18366/api"
+          marker = "ExportRegressionFixture"
+          report = {
+              "sourceKey": "ci-smoke-full-export",
+              "title": "Full export regression",
+              "questions": [{"number": str(i), "stem": f"{marker} {i}"} for i in range(501)],
+          }
+          create = Request(f"{base}/reports?regen=0", data=json.dumps(report).encode(),
+                           headers={"Content-Type": "application/json"})
+          with urlopen(create, timeout=15) as response:
+              report_id = json.load(response)["id"]
+          try:
+              with urlopen(f"{base}/exports/formatted?format=json&q={marker}", timeout=15) as response:
+                  items = json.load(response)
+              assert len({item["id"] for item in items}) == len(items) == 501
+          finally:
+              with urlopen(Request(f"{base}/reports/{report_id}", method="DELETE"), timeout=15):
+                  pass
+          PY
           RUN_ID=$(curl -fsS -X POST http://127.0.0.1:18366/api/sync/progress -H 'Content-Type: application/json' -d '{"status":"running","total":2,"processed":1,"currentItem":"CI Task"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
           curl -fsS -X POST http://127.0.0.1:18366/api/sync/progress -H 'Content-Type: application/json' -d "{\"id\":$RUN_ID,\"status\":\"done\",\"total\":2,\"processed\":2,\"synced\":1,\"skipped\":1,\"failed\":0}" | grep -q '"id"'
           curl -fsS "http://127.0.0.1:18366/api/overview" | grep -q "fill_blank"

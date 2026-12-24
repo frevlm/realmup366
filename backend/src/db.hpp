@@ -47,7 +47,8 @@ public:
   bool delete_report(int64_t id);
   json list_source_keys();
   json get_overview();
-  json list_formatted_questions(const std::string& kind, bool only_wrong, const std::string& query, int limit, int offset = 0);
+  json list_formatted_questions(const std::string& kind, bool only_wrong, const std::string& query,
+                                std::optional<int> limit = std::nullopt, int offset = 0);
   int64_t reformat_all();
   int64_t update_sync_progress(const json& payload);
 

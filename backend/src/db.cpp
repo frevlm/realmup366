@@ -361,8 +361,9 @@ json Database::get_overview() {
   };
 }
 
-json Database::list_formatted_questions(const std::string& kind, bool only_wrong, const std::string& query, int limit, int offset) {
-  limit = std::clamp(limit, 1, 500);
+json Database::list_formatted_questions(const std::string& kind, bool only_wrong, const std::string& query,
+                                       std::optional<int> limit, int offset) {
+  const int row_limit = limit ? std::clamp(*limit, 1, 500) : 0;
   offset = std::max(0, offset);
   pg::sql filter;
   if (!kind.empty()) filter += pg::sql{" AND question_kind = {}", kind};
@@ -373,7 +374,7 @@ json Database::list_formatted_questions(const std::string& kind, bool only_wrong
   }
   pg::conn c(pool_);
   json items = json::array();
-  for (const auto& r : db::list_formatted_questions(c, {.limit = limit, .offset = offset, .filter = filter})) {
+  for (const auto& r : db::list_formatted_questions(c, {.limit = row_limit, .offset = offset, .filter = filter})) {
     json item = parse_obj(r.formatted_json);
     item["id"] = r.id;
     item["reportId"] = r.report_id;

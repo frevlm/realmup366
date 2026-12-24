@@ -138,29 +138,17 @@ void write_file_atomic(const fs::path& p, const std::string& content) {
   fs::rename(tmp, p);
 }
 
-json fetch_all_formatted(up366::Database& db, const std::string& kind, bool only_wrong) {
-  constexpr int kPage = 500;
-  json all = json::array();
-  for (int offset = 0; ; offset += kPage) {
-    auto page = db.list_formatted_questions(kind, only_wrong, "", kPage, offset);
-    if (page.empty()) break;
-    for (auto& item : page) all.push_back(std::move(item));
-    if (static_cast<int>(page.size()) < kPage) break;
-  }
-  return all;
-}
-
 void regen_artifacts(up366::Database& db, const fs::path& exp_dir) {
   static std::mutex export_mutex;
   const std::lock_guard lock(export_mutex);
   fs::create_directories(exp_dir);
-  auto all_q = fetch_all_formatted(db, "", false);
+  auto all_q = db.list_formatted_questions("", false, "");
   write_file_atomic(exp_dir / "formatted_all.json", all_q.dump(2));
   write_file_atomic(exp_dir / "formatted_all.md", up366::export_questions_md(all_q, "UP366 格式化题目汇总"));
   write_file_atomic(exp_dir / "formatted_all.html", up366::export_questions_html(all_q, "UP366 格式化题目汇总"));
   write_file_atomic(exp_dir / "formatted_all.tsv", up366::export_questions_tsv(all_q, "UP366 格式化题目汇总"));
 
-  auto wrong_q = fetch_all_formatted(db, "", true);
+  auto wrong_q = db.list_formatted_questions("", true, "");
   write_file_atomic(exp_dir / "wrong-book.json", wrong_q.dump(2));
   write_file_atomic(exp_dir / "wrong-book.md", up366::export_questions_md(wrong_q, "UP366 错题汇总"));
   write_file_atomic(exp_dir / "wrong-book.html", up366::export_questions_html(wrong_q, "UP366 错题汇总"));
@@ -171,7 +159,7 @@ void regen_artifacts(up366::Database& db, const fs::path& exp_dir) {
   for (const auto& k : ov.value("kinds", json::array())) {
     std::string kind = k.value("kind", "generic");
     std::string label = up366::kind_label_of(kind);
-    auto kq = fetch_all_formatted(db, kind, false);
+    auto kq = db.list_formatted_questions(kind, false, "");
     std::string jf = "kind_" + kind + ".json";
     std::string mf = "kind_" + kind + ".md";
     write_file_atomic(exp_dir / jf, kq.dump(2));
@@ -389,7 +377,7 @@ int main() {
     });
   });
 
-  svr.Get("/api/questions", [&](const httplib::Request& req, httplib::Response& r) {
+  auto list_questions = [&](const httplib::Request& req, httplib::Response& r) {
     if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
     run_guarded(r, [&] {
       int limit = 200, offset = 0;
@@ -403,11 +391,14 @@ int main() {
         if (!v) return send_j(r, 400, {{"error", "Invalid offset"}});
         offset = *v;
       }
+      const bool only_wrong = req.path == "/api/questions/wrong" || bparam(req, "wrong", false);
       auto items = db.list_formatted_questions(
-          req.get_param_value("kind"), bparam(req, "wrong", false), req.get_param_value("q"), limit, offset);
+          req.get_param_value("kind"), only_wrong, req.get_param_value("q"), limit, offset);
       send_j(r, 200, {{"items", std::move(items)}});
     });
-  });
+  };
+  svr.Get("/api/questions", list_questions);
+  svr.Get("/api/questions/wrong", list_questions);
 
   svr.Get("/api/exports/formatted", [&](const httplib::Request& req, httplib::Response& r) {
     if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
@@ -415,14 +406,15 @@ int main() {
       std::string kind = req.get_param_value("kind");
       bool wrong = bparam(req, "wrong", false);
       std::string fmt = req.has_param("format") ? req.get_param_value("format") : "json";
+      if (fmt != "json" && fmt != "md" && fmt != "html" && fmt != "tsv")
+        return send_j(r, 400, {{"error", "Bad format"}});
       std::string title = std::string("UP366 格式化题目") + (kind.empty() ? "" : " · " + up366::kind_label_of(kind)) + (wrong ? "（仅错题）" : "");
-      auto qs = db.list_formatted_questions(kind, wrong, req.get_param_value("q"), 500, 0);
+      auto qs = db.list_formatted_questions(kind, wrong, req.get_param_value("q"));
       std::string body, mime, ext = "." + fmt;
       if (fmt == "json") { body = qs.dump(2); mime = "application/json; charset=utf-8"; }
       else if (fmt == "md") { body = up366::export_questions_md(qs, title); mime = "text/markdown; charset=utf-8"; }
       else if (fmt == "html") { body = up366::export_questions_html(qs, title); mime = "text/html; charset=utf-8"; }
-      else if (fmt == "tsv") { body = up366::export_questions_tsv(qs, title); mime = "text/tab-separated-values; charset=utf-8"; }
-      else return send_j(r, 400, {{"error", "Bad format"}});
+      else { body = up366::export_questions_tsv(qs, title); mime = "text/tab-separated-values; charset=utf-8"; }
       std::string fn = "up366_" + up366::sanitize_filename(kind.empty() ? "all" : kind) + (wrong ? "_wrong" : "") + ext;
       cors(r);
       r.set_header("Content-Disposition", "attachment; filename=\"" + fn + "\"");

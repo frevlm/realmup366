@@ -110,7 +110,7 @@ SELECT
 FROM questions
 WHERE true /*@filter*/
 ORDER BY id DESC
-LIMIT :limit OFFSET :offset;
+LIMIT NULLIF(:limit, 0::bigint) OFFSET :offset;
 
 -- name: list_questions_for_reformat :many
 SELECT

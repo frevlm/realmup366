@@ -48,12 +48,12 @@ deploy/
 - `PATCH /api/reports/:id` — 更新标题、标签、备注
 - `DELETE /api/reports/:id` — 删除报告
 - `GET  /api/reports/:id/export?format=md|html|json|tsv&scope=all|wrong&answers=1|0&my=1|0&meta=1|0` — 单报告导出
-- `GET  /api/questions?kind=&wrong=&q=&limit=` — 格式化题目筛选
-- `GET  /api/questions/wrong?q=` — 跨报告错题汇总
+- `GET  /api/questions?kind=&wrong=&q=&limit=&offset=` — 格式化题目筛选
+- `GET  /api/questions/wrong?kind=&q=&limit=&offset=` — 跨报告错题查询
 - `GET  /api/sync/keys` — 已同步 `sourceKey` 列表
 - `POST /api/sync/progress` — 上报/更新同步进度
 - `GET  /api/exports` — 自动产出文件列表（`formatted_all.*`、`wrong-book.*`、`kind_<type>.*`）
-- `GET  /api/exports/formatted?format=json|md|html|tsv&kind=&wrong=0|1` — 按题型导出
+- `GET  /api/exports/formatted?format=json|md|html|tsv&kind=&wrong=0|1&q=` — 导出所有符合筛选条件的题目
 - `GET  /api/exports/wrong-book?format=md|html|tsv` — 下载错题总集
 - `GET  /api/exports/file/:name` — 下载自动产出文件（带路径穿越校验）
 - `POST /api/admin/flush` — 刷新 `pg::writeback` 缓存
