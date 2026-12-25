@@ -76,8 +76,10 @@ jobs:
           ldd backend/build/up366-server
 
       - name: Smoke test libpg migrate, insert_all, hardening & writeback
+        env:
+          UP366_API_KEY: up366-ci-key
         run: |
-          UP366_API_KEY=up366-ci-key UP366_HOST=127.0.0.1 UP366_PORT=18366 UP366_PG_DSN="$CI_PG_DSN" UP366_STATIC_DIR=/tmp UP366_EXPORT_DIR=/tmp/up366_exports \
+          UP366_HOST=127.0.0.1 UP366_PORT=18366 UP366_PG_DSN="$CI_PG_DSN" UP366_STATIC_DIR=/tmp UP366_EXPORT_DIR=/tmp/up366_exports \
             ./backend/build/up366-server &
           PID=$!
           trap "kill $PID 2>/dev/null || true; wait $PID 2>/dev/null || true; rm -rf /tmp/up366_exports" EXIT
@@ -90,7 +92,7 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18366/api/reports)" = 401
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18366/api/admin/flush)" = 401
           curl -fsS http://127.0.0.1:18366/api/health | grep -Fx '{"status":"ok"}'
-          api_curl() { curl -H 'X-API-Key: up366-ci-key' "$@"; }
+          api_curl() { curl -H "X-API-Key: $UP366_API_KEY" "$@"; }
           api_curl -fsS http://127.0.0.1:18366/api/health | tee /tmp/health.json
           grep -q '"dbDriver":"frevlm/libpg"' /tmp/health.json
 
@@ -145,9 +147,11 @@ jobs:
             | python3 -c 'import json,sys; items=json.load(sys.stdin)["items"]; assert len(items) == 1 and items[0]["isWrong"]'
           python3 - <<'PY'
           import json
+          import os
           from urllib.request import Request, urlopen
 
           base = "http://127.0.0.1:18366/api"
+          auth = {"X-API-Key": os.environ["UP366_API_KEY"]}
           marker = "ExportRegressionFixture"
           report = {
               "sourceKey": "ci-smoke-full-export",
@@ -155,15 +159,16 @@ jobs:
               "questions": [{"number": str(i), "stem": f"{marker} {i}"} for i in range(501)],
           }
           create = Request(f"{base}/reports?regen=0", data=json.dumps(report).encode(),
-                           headers={"Content-Type": "application/json"})
+                           headers={**auth, "Content-Type": "application/json"})
           with urlopen(create, timeout=15) as response:
               report_id = json.load(response)["id"]
           try:
-              with urlopen(f"{base}/exports/formatted?format=json&q={marker}", timeout=15) as response:
+              export = Request(f"{base}/exports/formatted?format=json&q={marker}", headers=auth)
+              with urlopen(export, timeout=15) as response:
                   items = json.load(response)
               assert len({item["id"] for item in items}) == len(items) == 501
           finally:
-              with urlopen(Request(f"{base}/reports/{report_id}", method="DELETE"), timeout=15):
+              with urlopen(Request(f"{base}/reports/{report_id}", headers=auth, method="DELETE"), timeout=15):
                   pass
           PY
           RUN_ID=$(api_curl -fsS -X POST http://127.0.0.1:18366/api/sync/progress -H 'Content-Type: application/json' -d '{"status":"running","total":2,"processed":1,"currentItem":"CI Task"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
