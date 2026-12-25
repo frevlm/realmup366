@@ -24,7 +24,9 @@ async function request(path, options = {}) {
     data = { error: text };
   }
   if (!res.ok) {
-    throw new Error(data?.error || `HTTP ${res.status}`);
+    const error = new Error(data?.error || `HTTP ${res.status}`);
+    error.status = res.status;
+    throw error;
   }
   return data;
 }

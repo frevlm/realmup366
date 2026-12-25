@@ -39,7 +39,7 @@ deploy/
 ```
 
 ## API 概览
-- `GET  /api/health` — 运行状态、连接池与 writeback 指标
+- `GET  /api/health` — 运行状态，认证后返回连接池与 writeback 指标
 - `GET  /api/overview` — 仪表盘聚合数据（统计、题型分布、同步历史、产出文件列表）
 - `GET  /api/reports?q=&limit=&offset=` — 已保存作业列表
 - `GET  /api/up366/courses` — 天学网课程列表
@@ -68,7 +68,7 @@ deploy/
 2. 运行冒烟测试（健康检查、非法 ID `400`、路径穿越 `404`、入库、`overview`、`sync/progress`、`reformat`、`exports`、`writeback` flush、`PATCH`、`DELETE`）；
 3. 构建 React + Vite 前端；
 4. 打包 `bin/up366-server`、`bin/up366-collector`、`dist/` 与 `deploy/`，生成二进制发布包及其 SHA-256 校验文件；
-5. 通过 SSH 上传至远端 `mktemp -d` 临时目录，校验 SHA-256，保留 `up366-server.prev` 与 `dist.prev`，原子替换并重启服务；若健康检查失败自动回滚。
+5. 通过 SSH 上传至远端 `mktemp -d` 临时目录，校验 SHA-256，再校验 Nginx 配置。保留 `up366-server.prev`、`dist.prev` 和部署期间使用的配置备份。发布阶段失败时恢复已有版本及配置。
 
 GitHub Secrets：`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`，以及可选的 `DEPLOY_KNOWN_HOSTS`（未配置时回退至 `ssh-keyscan`）。
 
@@ -81,8 +81,8 @@ GitHub Secrets：`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`，以及可选
 按需拉取的试卷在服务端缓存 7 天，有效期内重复查看会复用，且查看时不会续期。服务运行时每分钟清理到期缓存，重启时也会清理。缓存内容不进入旧版报告列表或批量导出，已有报告仍可通过原接口访问。手动部署到已有实例时，可用 `sudo systemctl disable --now up366-collector.timer` 关闭旧定时器。
 
 ## 鉴权
-生产站点 `up366.revlm.com` 由 Cloudflare Access 保护。若在 Access 之外直接调用 API，可在服务端 `/opt/up366/env` 中设置：
+生产站点 `up366.revlm.com` 由 Cloudflare Access 保护。作业及管理接口还需要 API 密钥。升级前请在服务端 `/opt/up366/env` 设置：
 ```ini
 UP366_API_KEY=你的密钥
 ```
-重启 `up366-service` 后，接口将校验 `X-API-Key` 或 `Authorization: Bearer <key>`（前端可按需在 `localStorage` 中设置 `up366_api_key`）。
+重启 `up366-service` 后，在网页提示时输入密钥。API 客户端可发送 `X-API-Key` 或 `Authorization: Bearer <key>`。服务启动需要此密钥。`/api/health` 可用于匿名探活，连接池与统计详情需要密钥。

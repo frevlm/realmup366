@@ -10,7 +10,7 @@ function useRequest(load) {
     const controller = new AbortController();
     load(controller.signal).then(
       (data) => { if (!controller.signal.aborted) setResult({ load, data }); },
-      (error) => { if (!controller.signal.aborted) setResult({ load, error: error.message }); },
+      (error) => { if (!controller.signal.aborted) setResult({ load, error: error.message, status: error.status }); },
     );
     return () => controller.abort();
   }, [load]);
@@ -62,6 +62,23 @@ function scoreLabel({ score, fullScore }) {
   return fullScore == null ? `${score} 分` : `${score} / ${fullScore} 分`;
 }
 
+function ApiKeyForm({ onSave }) {
+  return (
+    <form className="assignment-toolbar" onSubmit={(event) => {
+      event.preventDefault();
+      const key = new FormData(event.currentTarget).get('apiKey').trim();
+      if (!key) return;
+      localStorage.setItem('up366_api_key', key);
+      event.currentTarget.reset();
+      onSave();
+    }}>
+      <label htmlFor="api-key">API 密钥</label>
+      <input id="api-key" name="apiKey" className="field-input" type="password" required />
+      <button className="btn btn-primary" type="submit">连接</button>
+    </form>
+  );
+}
+
 function UpstreamAssignments({ onOpen }) {
   const [courseId, setCourseId] = useState('');
   const [offset, setOffset] = useState(0);
@@ -97,7 +114,9 @@ function UpstreamAssignments({ onOpen }) {
   return (
     <section className="card assignment-panel" aria-label="天学网作业">
       {!courses && <p className="list-message" role="status">正在加载课程…</p>}
-      {courses?.error && <Failure message={courses.error} onRetry={retryCourses} />}
+      {courses?.status === 401 && <ApiKeyForm onSave={retryCourses} />}
+      {courses?.error && <Failure message={courses.status === 401 ? '请输入有效的 API 密钥。' : courses.error}
+        onRetry={retryCourses} />}
       {courses?.data && choices.length === 0 && <p className="list-message">天学网暂无可用课程</p>}
       {choices.length > 0 && (
         <>
@@ -130,6 +149,34 @@ function UpstreamAssignments({ onOpen }) {
         </>
       )}
     </section>
+  );
+}
+
+function mediaUrl(value) {
+  if (typeof value !== 'string' || !value) return null;
+  try {
+    const url = new URL(value, window.location.href);
+    return ['https:', 'http:'].includes(url.protocol) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function QuestionMedia({ media }) {
+  const images = Array.isArray(media?.images) ? media.images : [];
+  const audio = Array.isArray(media?.audio) ? media.audio : [];
+  return (
+    <>
+      {images.map((item, index) => {
+        const src = mediaUrl(item?.url);
+        return src && <img className="question-image" key={index} src={src} alt={item.alt || '题图'} loading="lazy" />;
+      })}
+      {audio.map((item, index) => {
+        const src = mediaUrl(item?.url);
+        return src && <audio className="question-audio" key={index} src={src} controls preload="none"
+          aria-label={item.title || '听力音频'} />;
+      })}
+    </>
   );
 }
 
@@ -193,6 +240,7 @@ function AssignmentDetail({ id, onBack }) {
                     {question.isWrong && <span className="q-badge wrong">错题</span>}
                   </h3>
                   {question.stem && <p className="question-text">{question.stem}</p>}
+                  <QuestionMedia media={question.media} />
                   {question.options.length > 0 && (
                     <ul className="question-options">{question.options.map((option, optionIndex) => (
                       <li key={optionIndex}>

@@ -288,7 +288,7 @@ json fetch_assignment(const std::string& session_file, int64_t course_id, const 
   const auto form = query + "&uid=" + std::to_string(uid) + "&batchId=&resetQuestionNo2=0";
   const auto report = post(client, cookie, "https://user-report-api.up366.cn/client/user/study-task/task-test/report-v2",
                            form, "https://report1.up366.cn", "拉取天学网作业详情失败");
-  auto payload = parse_report_v2(report, task_id, "未命名作业",
+  auto payload = parse_report_v2(report, task_id, "",
       "https://report1.up366.cn/#/report1-html/studytask-student-general-pc?" + query);
   if (!payload) throw UpstreamError(422, "这份作业没有可导入的结构化试卷");
   return std::move(*payload);

@@ -57,7 +57,7 @@ void send_err(httplib::Response& r, const std::exception& e, int fallback = 500)
 }
 
 bool ok_auth(const httplib::Request& req, const std::string& key) {
-  if (key.empty()) return true;
+  if (key.empty()) return false;
   if (req.get_header_value("X-API-Key") == key) return true;
   auto a = req.get_header_value("Authorization");
   return a.rfind("Bearer ", 0) == 0 && a.substr(7) == key;
@@ -212,6 +212,10 @@ int main() {
   std::string static_dir = env_s("UP366_STATIC_DIR", "/opt/up366/dist");
   fs::path exp_dir = env_s("UP366_EXPORT_DIR", "/opt/up366/data/exports");
   std::string key = env_s("UP366_API_KEY");
+  if (key.empty()) {
+    std::cerr << "UP366_API_KEY is required\n";
+    return 1;
+  }
   const auto session_file = env_s("UP366_SESSION_FILE", "/opt/up366/session.json");
   std::mutex assignment_import;
   if (dsn.empty()) { std::cerr << "UP366_PG_DSN is required\n"; return 1; }
@@ -246,9 +250,10 @@ int main() {
 
   svr.Options(R"(.*)", [](const httplib::Request&, httplib::Response& r) { cors(r); r.status = 204; });
 
-  svr.Get("/api/health", [&](const httplib::Request&, httplib::Response& r) {
+  svr.Get("/api/health", [&](const httplib::Request& req, httplib::Response& r) {
     run_guarded(r, [&] {
       auto st = db.get_stats();
+      if (!ok_auth(req, key)) return send_j(r, 200, {{"status", "ok"}});
       auto up = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - g_t0).count();
       send_j(r, 200, {
           {"status", "ok"}, {"runtime", "C++20"}, {"dbDriver", "frevlm/libpg"}, {"uptimeSec", up},

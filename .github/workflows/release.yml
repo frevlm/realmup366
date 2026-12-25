@@ -77,7 +77,7 @@ jobs:
 
       - name: Smoke test libpg migrate, insert_all, hardening & writeback
         run: |
-          UP366_HOST=127.0.0.1 UP366_PORT=18366 UP366_PG_DSN="$CI_PG_DSN" UP366_STATIC_DIR=/tmp UP366_EXPORT_DIR=/tmp/up366_exports \
+          UP366_API_KEY=up366-ci-key UP366_HOST=127.0.0.1 UP366_PORT=18366 UP366_PG_DSN="$CI_PG_DSN" UP366_STATIC_DIR=/tmp UP366_EXPORT_DIR=/tmp/up366_exports \
             ./backend/build/up366-server &
           PID=$!
           trap "kill $PID 2>/dev/null || true; wait $PID 2>/dev/null || true; rm -rf /tmp/up366_exports" EXIT
@@ -87,57 +87,61 @@ jobs:
             sleep 0.25
           done
 
-          curl -fsS http://127.0.0.1:18366/api/health | tee /tmp/health.json
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18366/api/reports)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18366/api/admin/flush)" = 401
+          curl -fsS http://127.0.0.1:18366/api/health | grep -Fx '{"status":"ok"}'
+          api_curl() { curl -H 'X-API-Key: up366-ci-key' "$@"; }
+          api_curl -fsS http://127.0.0.1:18366/api/health | tee /tmp/health.json
           grep -q '"dbDriver":"frevlm/libpg"' /tmp/health.json
 
           # Exercise the collector's deferred export contract.
-          curl -fsS -X POST 'http://127.0.0.1:18366/api/reports?regen=0' \
+          api_curl -fsS -X POST 'http://127.0.0.1:18366/api/reports?regen=0' \
             -H 'Content-Type: application/json' \
             -d '{"sourceKey":"up366:ci-smoke-collector","title":"Collector Test","sections":[{"title":"Listening","questions":[{"number":"1","stem":"Collector Smoke Question"}]}]}' \
             > /tmp/collector-report.json
           COLLECTOR_ID=$(python3 -c "import json; d = json.load(open('/tmp/collector-report.json')); assert d['autoExported'] is False; print(d['id'])")
-          curl -fsS 'http://127.0.0.1:18366/api/reports?q=Collector&limit=1&offset=0' |
+          api_curl -fsS 'http://127.0.0.1:18366/api/reports?q=Collector&limit=1&offset=0' |
             python3 -c 'import json, sys; page = json.load(sys.stdin); row, = page["items"]; assert row["questionCount"] == page["total"] == 1 and "sections" not in row'
           ! grep -q 'Collector Smoke Question' /tmp/up366_exports/formatted_all.json || exit 1
-          curl -fsS -X POST 'http://127.0.0.1:18366/api/admin/reformat?exportsOnly=1' | grep -q '"reformatted":0'
+          api_curl -fsS -X POST 'http://127.0.0.1:18366/api/admin/reformat?exportsOnly=1' | grep -q '"reformatted":0'
           grep -q 'Collector Smoke Question' /tmp/up366_exports/formatted_all.json
-          curl -fsS -X DELETE "http://127.0.0.1:18366/api/reports/$COLLECTOR_ID" | grep -q '"deleted":true'
+          api_curl -fsS -X DELETE "http://127.0.0.1:18366/api/reports/$COLLECTOR_ID" | grep -q '"deleted":true'
 
           CACHE_ID=$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c \
             "INSERT INTO reports (source_key, title, cache_expires_at) VALUES ('up366-cache:1:ci-task', 'CI Temporary Assignment', now() + interval '168 hours') RETURNING id")
-          curl -fsS -X POST 'http://127.0.0.1:18366/api/up366/assignments/import?courseId=1&studyTaskId=ci-task' |
+          api_curl -fsS -X POST 'http://127.0.0.1:18366/api/up366/assignments/import?courseId=1&studyTaskId=ci-task' |
             python3 -c 'import json, sys; assert json.load(sys.stdin)["id"] == int(sys.argv[1])' "$CACHE_ID"
-          curl -fsS 'http://127.0.0.1:18366/api/reports?q=CI%20Temporary%20Assignment' |
+          api_curl -fsS 'http://127.0.0.1:18366/api/reports?q=CI%20Temporary%20Assignment' |
             python3 -c 'import json, sys; assert json.load(sys.stdin)["total"] == 0'
           psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c \
             "UPDATE reports SET cache_expires_at = now() WHERE source_key = 'up366-cache:1:ci-task'"
-          test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18366/api/reports/$CACHE_ID")" = 404
+          test "$(api_curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18366/api/reports/$CACHE_ID")" = 404
           psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c \
             "DELETE FROM reports WHERE source_key = 'up366-cache:1:ci-task'"
 
           # Invalid ID -> 400 and path traversal -> 404
-          BAD_ID_CODE=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18366/api/reports/99999999999999999999999")
+          BAD_ID_CODE=$(api_curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18366/api/reports/99999999999999999999999")
           echo "Invalid ID HTTP status: $BAD_ID_CODE"
           test "$BAD_ID_CODE" = "400"
 
-          TRAVERSAL_CODE=$(curl --path-as-is -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18366/api/exports/file/../../etc/passwd")
+          TRAVERSAL_CODE=$(api_curl --path-as-is -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18366/api/exports/file/../../etc/passwd")
           echo "Path traversal HTTP status: $TRAVERSAL_CODE"
           test "$TRAVERSAL_CODE" = "404"
 
-          ID=$(curl -fsS -X POST http://127.0.0.1:18366/api/reports \
+          ID=$(api_curl -fsS -X POST http://127.0.0.1:18366/api/reports \
             -H 'Content-Type: application/json' \
             -d '{"sourceKey":"ci-smoke-1","title":"CI Smoke Test","sections":[{"title":"一、填空题","questions":[{"number":"1","type":"填空题","fullScore":1,"score":0,"fullScoreText":"1分","scoreText":"得分 : 0","isWrong":true,"stem":"Test [1: bad ✗]","stemBlank":"Test ____(1)____","blanks":[{"index":"1","value":"bad","status":"error"}],"answer":"1- good","analysis":"CI smoke analysis"},{"number":"2","type":"填空题","fullScore":1,"score":1,"fullScoreText":"1分","scoreText":"得分 : 1","isWrong":false,"stem":"OK [2: right ✓]","stemBlank":"OK ____(2)____","blanks":[{"index":"2","value":"right","status":"right"}],"answer":"2- right","analysis":"OK"}]}]}' \
             | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
           test "$ID" -gt 0
 
           # Verify auto-generated formatted artifacts, per-type endpoints, overview & sync progress
-          curl -fsS "http://127.0.0.1:18366/api/sync/keys" | grep -q "ci-smoke-1"
-          curl -fsS "http://127.0.0.1:18366/api/exports" | grep -q "wrong-book.md"
-          curl -fsS "http://127.0.0.1:18366/api/exports" | grep -q "formatted_all.json"
-          curl -fsS "http://127.0.0.1:18366/api/exports" | grep -q "kind_fill_blank.json"
-          curl -fsS "http://127.0.0.1:18366/api/exports/formatted?format=json&kind=fill_blank" | grep -q "fill_blank"
-          curl -fsS "http://127.0.0.1:18366/api/questions?kind=fill_blank&wrong=1" | grep -q "good"
-          curl -fsS "http://127.0.0.1:18366/api/questions/wrong?kind=fill_blank&q=good&wrong=0" \
+          api_curl -fsS "http://127.0.0.1:18366/api/sync/keys" | grep -q "ci-smoke-1"
+          api_curl -fsS "http://127.0.0.1:18366/api/exports" | grep -q "wrong-book.md"
+          api_curl -fsS "http://127.0.0.1:18366/api/exports" | grep -q "formatted_all.json"
+          api_curl -fsS "http://127.0.0.1:18366/api/exports" | grep -q "kind_fill_blank.json"
+          api_curl -fsS "http://127.0.0.1:18366/api/exports/formatted?format=json&kind=fill_blank" | grep -q "fill_blank"
+          api_curl -fsS "http://127.0.0.1:18366/api/questions?kind=fill_blank&wrong=1" | grep -q "good"
+          api_curl -fsS "http://127.0.0.1:18366/api/questions/wrong?kind=fill_blank&q=good&wrong=0" \
             | python3 -c 'import json,sys; items=json.load(sys.stdin)["items"]; assert len(items) == 1 and items[0]["isWrong"]'
           python3 - <<'PY'
           import json
@@ -162,26 +166,26 @@ jobs:
               with urlopen(Request(f"{base}/reports/{report_id}", method="DELETE"), timeout=15):
                   pass
           PY
-          RUN_ID=$(curl -fsS -X POST http://127.0.0.1:18366/api/sync/progress -H 'Content-Type: application/json' -d '{"status":"running","total":2,"processed":1,"currentItem":"CI Task"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
-          curl -fsS -X POST http://127.0.0.1:18366/api/sync/progress -H 'Content-Type: application/json' -d "{\"id\":$RUN_ID,\"status\":\"done\",\"total\":2,\"processed\":2,\"synced\":1,\"skipped\":1,\"failed\":0}" | grep -q '"id"'
-          curl -fsS "http://127.0.0.1:18366/api/overview" | grep -q "fill_blank"
-          curl -fsS "http://127.0.0.1:18366/api/exports/wrong-book?format=md" | grep -q "填空题"
+          RUN_ID=$(api_curl -fsS -X POST http://127.0.0.1:18366/api/sync/progress -H 'Content-Type: application/json' -d '{"status":"running","total":2,"processed":1,"currentItem":"CI Task"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
+          api_curl -fsS -X POST http://127.0.0.1:18366/api/sync/progress -H 'Content-Type: application/json' -d "{\"id\":$RUN_ID,\"status\":\"done\",\"total\":2,\"processed\":2,\"synced\":1,\"skipped\":1,\"failed\":0}" | grep -q '"id"'
+          api_curl -fsS "http://127.0.0.1:18366/api/overview" | grep -q "fill_blank"
+          api_curl -fsS "http://127.0.0.1:18366/api/exports/wrong-book?format=md" | grep -q "填空题"
 
           # Trigger reformat endpoint
-          curl -fsS -X POST http://127.0.0.1:18366/api/admin/reformat | tee /tmp/reformat.json
+          api_curl -fsS -X POST http://127.0.0.1:18366/api/admin/reformat | tee /tmp/reformat.json
           python3 -c "import json; d = json.load(open('/tmp/reformat.json')); assert isinstance(d, dict)"
 
           # Trigger writeback view + export postings
-          curl -fsS "http://127.0.0.1:18366/api/reports/$ID" | grep -q "CI Smoke Test"
-          curl -fsS "http://127.0.0.1:18366/api/reports/$ID/export?format=md&scope=wrong" | grep -q "CI Smoke Test"
-          curl -fsS "http://127.0.0.1:18366/api/reports/$ID/export?format=html" | grep -q "window.print"
-          curl -fsS "http://127.0.0.1:18366/api/reports/$ID/export?format=tsv" | grep -q "good"
-          curl -fsS "http://127.0.0.1:18366/api/reports/$ID/export?format=json" | grep -q "CI Smoke Test"
-          curl -fsS "http://127.0.0.1:18366/api/questions?wrong=1" | grep -q "fill_blank"
+          api_curl -fsS "http://127.0.0.1:18366/api/reports/$ID" | grep -q "CI Smoke Test"
+          api_curl -fsS "http://127.0.0.1:18366/api/reports/$ID/export?format=md&scope=wrong" | grep -q "CI Smoke Test"
+          api_curl -fsS "http://127.0.0.1:18366/api/reports/$ID/export?format=html" | grep -q "window.print"
+          api_curl -fsS "http://127.0.0.1:18366/api/reports/$ID/export?format=tsv" | grep -q "good"
+          api_curl -fsS "http://127.0.0.1:18366/api/reports/$ID/export?format=json" | grep -q "CI Smoke Test"
+          api_curl -fsS "http://127.0.0.1:18366/api/questions?wrong=1" | grep -q "fill_blank"
 
           # Flush writeback cache and confirm events + counters committed
-          curl -fsS -X POST http://127.0.0.1:18366/api/admin/flush | grep -q '"flushed":true'
-          curl -fsS http://127.0.0.1:18366/api/health | tee /tmp/health_after.json
+          api_curl -fsS -X POST http://127.0.0.1:18366/api/admin/flush | grep -q '"flushed":true'
+          api_curl -fsS http://127.0.0.1:18366/api/health | tee /tmp/health_after.json
           python3 -c "
           import json
           h = json.load(open('/tmp/health_after.json'))
@@ -196,10 +200,10 @@ jobs:
           "
 
           # PATCH metadata & DELETE report
-          curl -fsS -X PATCH "http://127.0.0.1:18366/api/reports/$ID" \
+          api_curl -fsS -X PATCH "http://127.0.0.1:18366/api/reports/$ID" \
             -H 'Content-Type: application/json' \
             -d '{"title":"CI Smoke Updated","tags":"ci-tag"}' | grep -q "CI Smoke Updated"
-          curl -fsS -X DELETE "http://127.0.0.1:18366/api/reports/$ID" | grep -q '"deleted":true'
+          api_curl -fsS -X DELETE "http://127.0.0.1:18366/api/reports/$ID" | grep -q '"deleted":true'
           echo "All libpg smoke tests passed!"
 
       - name: Upload compiled backend and collector
@@ -320,7 +324,7 @@ jobs:
           scp -i ~/.ssh/deploy_key dist-pkg/up366-linux-x86_64.tar.gz dist-pkg/up366-linux-x86_64.tar.gz.sha256 "$DEPLOY_USER@$DEPLOY_HOST:$UPLOAD_DIR/"
 
           ssh -i ~/.ssh/deploy_key "$DEPLOY_USER@$DEPLOY_HOST" "UPLOAD_DIR='$UPLOAD_DIR' bash -s" <<'EOF'
-            set -e
+            set -Ee
             DEPLOY_USER=$(id -un)
             STAGE=$(mktemp -d)
             trap "rm -rf '$STAGE' '$UPLOAD_DIR'" EXIT
@@ -329,70 +333,132 @@ jobs:
             sha256sum -c up366-linux-x86_64.tar.gz.sha256
             tar -xzf up366-linux-x86_64.tar.gz -C "$STAGE"
 
-            sudo mkdir -p /opt/up366/bin /opt/up366/data/exports /opt/up366/dist
+            sudo mkdir -p /opt/up366/bin /opt/up366/data/exports
             sudo chown -R "$DEPLOY_USER:$DEPLOY_USER" /opt/up366
 
             # Ensure no source code remains on the server
             rm -rf /opt/up366/src /opt/up366/third_party /opt/up366/frontend /opt/up366/deploy /opt/up366/Makefile /opt/up366/up366-server
 
-            # Keep previous binary & dist for automatic rollback
-            [ -f /opt/up366/bin/up366-server ] && cp -f /opt/up366/bin/up366-server /opt/up366/bin/up366-server.prev || true
-            rm -rf /opt/up366/dist.prev /opt/up366/dist.new
-
-            # Atomic binary swap
-            cp "$STAGE/bin/up366-server" /opt/up366/bin/up366-server.new
-            chmod +x /opt/up366/bin/up366-server.new
-            mv -f /opt/up366/bin/up366-server.new /opt/up366/bin/up366-server
-
-            # Atomic frontend static asset swap (keeping dist.prev)
-            cp -r "$STAGE/dist" /opt/up366/dist.new
-            [ -d /opt/up366/dist ] && mv /opt/up366/dist /opt/up366/dist.prev || true
-            mv /opt/up366/dist.new /opt/up366/dist
-
-            rollback() {
-              echo "Health check failed! Rolling back to previous release..." >&2
-              sudo journalctl -u up366-service -n 30 --no-pager >&2 || true
-              if [ -f /opt/up366/bin/up366-server.prev ]; then
-                cp -f /opt/up366/bin/up366-server.prev /opt/up366/bin/up366-server.rollback
-                chmod +x /opt/up366/bin/up366-server.rollback
-                mv -f /opt/up366/bin/up366-server.rollback /opt/up366/bin/up366-server
+            server=/opt/up366/bin/up366-server
+            dist=/opt/up366/dist
+            unit=/etc/systemd/system/up366-service.service
+            site=/etc/nginx/sites-available/up366.revlm.com
+            enabled_site=/etc/nginx/sites-enabled/up366.revlm.com
+            rm -rf "$dist.new"
+            install -m 0755 "$STAGE/bin/up366-server" "$server.new"
+            cp -r "$STAGE/dist" "$dist.new"
+            mkdir "$STAGE/backup"
+            for config in "$unit" "$site" "$enabled_site"; do
+              backup="$STAGE/backup/${config#/}"
+              if [ -e "$config" ] || [ -L "$config" ]; then
+                mkdir -p "$(dirname "$backup")"
+                sudo cp -aT "$config" "$backup"
               fi
-              if [ -d /opt/up366/dist.prev ]; then
-                rm -rf /opt/up366/dist.failed
-                [ -d /opt/up366/dist ] && mv /opt/up366/dist /opt/up366/dist.failed || true
-                mv /opt/up366/dist.prev /opt/up366/dist
-                rm -rf /opt/up366/dist.failed
-              fi
-              sudo systemctl restart up366-service || true
-              exit 1
+            done
+            was_active=0
+            if systemctl is-active --quiet up366-service; then was_active=1; fi
+            was_enabled=0
+            if systemctl is-enabled --quiet up366-service; then was_enabled=1; fi
+            release_changed=0
+            unit_changed=0
+            site_changed=0
+            nginx_reload_attempted=0
+            enable_attempted=0
+            had_dist=0
+            if [ -d "$dist" ]; then had_dist=1; fi
+
+            restore_config() {
+              local config="$1" backup="$STAGE/backup/${1#/}"
+              sudo rm -f "$config" || return
+              if [ -e "$backup" ] || [ -L "$backup" ]; then sudo cp -aT "$backup" "$config"; fi
             }
 
-            # Update systemd unit & nginx config
-            sudo cp "$STAGE/deploy/up366-service.service" /etc/systemd/system/up366-service.service
-            sudo systemctl daemon-reload
-            sudo systemctl enable up366-service
-            sudo systemctl restart up366-service || rollback
+            rollback() {
+              trap - ERR
+              set +e
+              echo "Deployment failed at line $1. Restoring the previous release..." >&2
+              if [ "$release_changed" = 1 ]; then
+                if [ -f "$server.prev" ]; then
+                  (cp -p "$server.prev" "$server.rollback" && mv -f "$server.rollback" "$server") ||
+                    echo "Could not restore the server binary" >&2
+                else
+                  rm -f "$server"
+                fi
+                if [ -d "$dist.prev" ]; then
+                  (rm -rf "$dist" && mv "$dist.prev" "$dist") || echo "Could not restore the frontend" >&2
+                elif [ "$had_dist" = 0 ]; then
+                  rm -rf "$dist"
+                fi
+              fi
+              if [ "$enable_attempted" = 1 ] && [ "$was_enabled" = 0 ]; then
+                sudo systemctl disable up366-service
+              fi
+              if [ "$unit_changed" = 1 ]; then
+                restore_config "$unit" || echo "Could not restore $unit" >&2
+                sudo systemctl daemon-reload
+                if [ "$was_active" = 1 ]; then
+                  sudo systemctl restart up366-service
+                else
+                  sudo systemctl stop up366-service
+                fi
+              fi
+              if [ "$site_changed" = 1 ]; then
+                restore_config "$site" || echo "Could not restore $site" >&2
+                restore_config "$enabled_site" || echo "Could not restore $enabled_site" >&2
+                if [ "$nginx_reload_attempted" = 1 ]; then
+                  sudo nginx -t && sudo systemctl reload nginx
+                fi
+              fi
+              rm -f "$server.new"
+              rm -rf "$dist.new"
+              exit 1
+            }
+            trap 'rollback "$LINENO"' ERR
 
-            sudo cp "$STAGE/deploy/nginx-up366.revlm.com.conf" /etc/nginx/sites-available/up366.revlm.com
-            sudo ln -sf /etc/nginx/sites-available/up366.revlm.com /etc/nginx/sites-enabled/up366.revlm.com
+            site_changed=1
+            sudo install -m 0644 "$STAGE/deploy/nginx-up366.revlm.com.conf" "$site"
+            sudo ln -sfnT "$site" "$enabled_site"
             sudo nginx -t
-            sudo systemctl reload nginx
 
+            rm -f "$server.prev"
+            if [ -f "$server" ]; then cp -p "$server" "$server.prev"; fi
+            rm -rf "$dist.prev"
+            release_changed=1
+            mv -f "$server.new" "$server"
+            if [ "$had_dist" = 1 ]; then mv "$dist" "$dist.prev"; fi
+            mv "$dist.new" "$dist"
+
+            unit_changed=1
+            sudo install -m 0644 "$STAGE/deploy/up366-service.service" "$unit"
+            sudo systemctl daemon-reload
+            sudo systemctl restart up366-service
+
+            healthy=0
             for i in $(seq 1 20); do
               if curl -fsS http://127.0.0.1:18366/api/health; then
-                install -m 0755 "$STAGE/bin/up366-collector" /opt/up366/bin/up366-collector.new
-                mv -f /opt/up366/bin/up366-collector.new /opt/up366/bin/up366-collector
-                if systemctl cat up366-collector.timer >/dev/null 2>&1; then
-                  sudo systemctl disable --now up366-collector.timer
-                fi
-                if systemctl is-active --quiet up366-collector.service; then
-                  sudo systemctl stop up366-collector.service
-                fi
-                echo ""
-                echo "Health check OK!"
-                exit 0
+                healthy=1
+                break
               fi
               sleep 0.5
             done
-            rollback
+            if [ "$healthy" = 0 ]; then
+              sudo journalctl -u up366-service -n 30 --no-pager >&2 || true
+              rollback "$LINENO"
+            fi
+            nginx_reload_attempted=1
+            sudo systemctl reload nginx
+            enable_attempted=1
+            sudo systemctl enable up366-service
+            trap - ERR
+
+            install -m 0755 "$STAGE/bin/up366-collector" /opt/up366/bin/up366-collector.new
+            mv -f /opt/up366/bin/up366-collector.new /opt/up366/bin/up366-collector
+            if systemctl cat up366-collector.timer >/dev/null 2>&1; then
+              sudo systemctl disable --now up366-collector.timer
+            fi
+            if systemctl is-active --quiet up366-collector.service; then
+              sudo systemctl stop up366-collector.service
+            fi
+            echo ""
+            echo "Health check OK!"
           EOF

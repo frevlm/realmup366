@@ -64,6 +64,8 @@ button,input,textarea{font:inherit}
 .question-item{padding:12px 0;border-top:1px solid var(--bd);overflow-wrap:anywhere}
 .question-item h3{display:flex;align-items:center;gap:8px;margin:0;font-size:15px}
 .question-text{white-space:pre-wrap;margin:8px 0}
+.question-image,.question-audio{display:block;max-width:100%;margin:8px 0}
+.question-image{height:auto}
 .question-item details{margin-top:8px}
 .question-item summary{color:var(--pri);cursor:pointer}
 @media(max-width:600px){.assignment-app{padding:18px 12px 32px}.assignment-row{gap:8px}}

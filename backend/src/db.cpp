@@ -192,12 +192,13 @@ std::optional<json> Database::get_report(int64_t id) {
   std::optional<db::report_by_id_row> rep;
   std::vector<db::sections_by_report_row> secs;
   std::vector<db::questions_by_report_row> qs;
-  {
-    pg::conn c(pool_);
-    if (!(rep = db::report_by_id(c, id))) return std::nullopt;
+  pool_.transact([&](pg::conn& c) {
+    c.exec(pg::sql{"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"});
+    if (!(rep = db::report_by_id(c, id))) return;
     secs = db::sections_by_report(c, id);
     qs = db::questions_by_report(c, id);
-  }
+  });
+  if (!rep) return std::nullopt;
   auto views = rep->view_count, exports = rep->export_count;
   try { views = wb_->get<db::reports::view_count>(rep->id); exports = wb_->get<db::reports::export_count>(rep->id); } catch (const pg::error&) {}
   json out = {

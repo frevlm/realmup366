@@ -11,6 +11,7 @@ void require(bool condition, const char* message) {
 
 void test_report() {
   const char* paper = R"xml(<elements>
+    <element id="title" type="0"><element_caption>Paper caption</element_caption></element>
     <element id="s" type="2"><section_text>听力与填空</section_text></element>
     <element id="g" type="1">
       <element_text><![CDATA[<img media="audio" url="/dialogue.mp3">Read this.]]></element_text>
@@ -55,6 +56,10 @@ void test_report() {
   }}};
   auto payload = up366::collector::parse_report_v2(report, "task-1", "", "https://example.test/report");
   require(payload.has_value(), "structured report should be imported");
+  require(payload->at("title") == "Synthetic report", "report title takes precedence");
+  report["data"].erase("studyTaskName");
+  const auto without_title = up366::collector::parse_report_v2(report, "task-1");
+  require(without_title && without_title->at("title") == "Paper caption", "paper caption fallback");
   require(payload->at("sourceKey") == "task-1" && payload->at("score") == 1, "report metadata");
   const auto& sections = payload->at("sections");
   const auto& listening = sections.at(0).at("questions").at(0);
