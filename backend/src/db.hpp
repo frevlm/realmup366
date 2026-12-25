@@ -26,6 +26,17 @@ struct HealthStats {
   pg::writeback_stats writeback;
 };
 
+struct Account {
+  int64_t id;
+  std::string username;
+  std::optional<int64_t> up366_uid;
+};
+
+struct AccountCredentials {
+  int64_t id;
+  std::string password_hash;
+};
+
 class Database {
 public:
   explicit Database(const std::string& dsn);
@@ -40,11 +51,21 @@ public:
   // Direct COUNT(*) structural stats + pool & writeback telemetry.
   HealthStats get_stats();
 
+  bool create_account(const std::string& username, const std::string& password_hash,
+                      const std::string& token_hash);
+  std::optional<AccountCredentials> account_credentials(const std::string& username);
+  void create_session(int64_t account_id, const std::string& token_hash);
+  std::optional<Account> session_account(const std::string& token_hash);
+  void delete_session(const std::string& token_hash);
+  void delete_expired_sessions();
+  std::optional<std::string> bound_cookie(int64_t account_id);
+  bool bind_account(int64_t account_id, int64_t uid, const std::string& encrypted_cookie);
+
   json list_reports(const std::string& query, int limit, int offset);
-  std::optional<int64_t> cached_report_id(const std::string& cache_key);
+  std::optional<int64_t> cached_report_id(int64_t account_id, const std::string& cache_key);
   void delete_expired_assignment_cache();
-  std::optional<json> get_report(int64_t id);
-  int64_t upsert_report(const json& payload, const std::string& cache_key = "");
+  std::optional<json> get_report(int64_t id, int64_t account_id = 0);
+  int64_t upsert_report(const json& payload, int64_t account_id = 0, const std::string& cache_key = "");
   bool update_report_meta(int64_t id, const json& patch);
   bool delete_report(int64_t id);
   json list_source_keys();

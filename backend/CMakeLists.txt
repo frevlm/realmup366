@@ -31,9 +31,12 @@ FetchContent_MakeAvailable(httplib nlohmann_json)
 
 find_package(Threads REQUIRED)
 find_package(CURL REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
 
 add_executable(up366-server
   src/main.cpp
+  src/accounts.cpp
   src/db.cpp
   src/formatter.cpp
   ../collector/src/upstream.cpp
@@ -56,6 +59,7 @@ target_link_libraries(up366-server PRIVATE
   pg_writeback
   Threads::Threads
   CURL::libcurl
+  PkgConfig::SODIUM
 )
 
 target_compile_options(up366-server PRIVATE -Wall -Wextra -O2)
@@ -66,6 +70,7 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0002_system_stats.sql" UP366_MIGRATION
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0003_sync_progress.sql" UP366_MIGRATION_0003_SQL)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0004_hardening.sql" UP366_MIGRATION_0004_SQL)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0005_assignment_cache.sql" UP366_MIGRATION_0005_SQL)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0006_accounts.sql" UP366_MIGRATION_0006_SQL)
 configure_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/src/schema_sql.hpp.in"
   "${CMAKE_CURRENT_BINARY_DIR}/generated/schema_sql.hpp"

@@ -3,19 +3,20 @@ SELECT
     id, source_key, title, source_url, tags, notes,
     score, full_score, view_count, export_count, created_at, updated_at
 FROM reports
-WHERE id = :id AND (cache_expires_at IS NULL OR cache_expires_at > now());
+WHERE id = :id AND account_id IS NOT DISTINCT FROM NULLIF(:account_id::bigint, 0)
+  AND (cache_expires_at IS NULL OR cache_expires_at > now());
 
 -- name: cached_report_id :opt
 SELECT id
 FROM reports
-WHERE source_key = :source_key AND cache_expires_at > now();
+WHERE source_key = :source_key AND account_id = :account_id AND cache_expires_at > now();
 
 -- name: delete_expired_assignment_cache :exec
 DELETE FROM reports
 WHERE cache_expires_at <= now();
 
 -- name: upsert_report :one
-INSERT INTO reports (source_key, title, source_url, tags, notes, score, full_score, cache_expires_at)
+INSERT INTO reports (source_key, title, source_url, tags, notes, score, full_score, cache_expires_at, account_id)
 VALUES (
     NULLIF(:source_key, ''),
     :title,
@@ -24,7 +25,8 @@ VALUES (
     :notes,
     CASE WHEN :has_score THEN :score ELSE NULL::double precision END,
     CASE WHEN :has_full_score THEN :full_score ELSE NULL::double precision END,
-    CASE WHEN :temporary THEN now() + interval '168 hours' END
+    CASE WHEN :temporary THEN now() + interval '168 hours' END,
+    NULLIF(:account_id::bigint, 0)
 )
 ON CONFLICT (source_key) DO UPDATE SET
     title = EXCLUDED.title,
@@ -43,7 +45,7 @@ SET title = :title,
     tags = :tags,
     notes = :notes,
     updated_at = now()
-WHERE id = :id;
+WHERE id = :id AND account_id IS NULL;
 
 -- name: insert_section :one
 INSERT INTO sections (report_id, ord, title)
@@ -88,7 +90,7 @@ WHERE report_id = :report_id;
 
 -- name: delete_report :exec
 DELETE FROM reports
-WHERE id = :id;
+WHERE id = :id AND account_id IS NULL;
 
 -- name: all_source_keys :many
 SELECT id, source_key, title
@@ -133,6 +135,7 @@ SELECT
     q.question_kind, q.formatted_json
 FROM questions q
 JOIN sections s ON s.id = q.section_id
+JOIN reports r ON r.id = q.report_id AND r.account_id IS NULL
 ORDER BY q.id ASC
 LIMIT :limit OFFSET :offset;
 
@@ -177,3 +180,36 @@ SELECT
 FROM sync_runs
 ORDER BY id DESC
 LIMIT :limit;
+
+-- name: create_account :opt
+INSERT INTO app_accounts (username, password_hash)
+VALUES (:username, :password_hash)
+ON CONFLICT (username) DO NOTHING
+RETURNING id;
+
+-- name: account_credentials :opt
+SELECT id, password_hash FROM app_accounts WHERE username = :username;
+
+-- name: create_session :exec
+INSERT INTO app_sessions (token_hash, account_id) VALUES (:token_hash, :account_id);
+
+-- name: session_account :opt
+SELECT a.id, a.username, a.up366_uid
+FROM app_sessions s
+JOIN app_accounts a ON a.id = s.account_id
+WHERE s.token_hash = :token_hash AND s.expires_at > now();
+
+-- name: bound_cookie :opt
+SELECT up366_cookie FROM app_accounts WHERE id = :id;
+
+-- name: bind_account :opt
+UPDATE app_accounts
+SET up366_uid = :up366_uid, up366_cookie = :up366_cookie
+WHERE id = :id AND (up366_uid IS NULL OR up366_uid = :up366_uid)
+RETURNING id;
+
+-- name: delete_session :exec
+DELETE FROM app_sessions WHERE token_hash = :token_hash;
+
+-- name: delete_expired_sessions :exec
+DELETE FROM app_sessions WHERE expires_at <= now();

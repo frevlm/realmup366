@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { api, getApiKey } from './api.js';
+import { api } from './api.js';
+import { AccountForm, BindForm } from './components/AccountForms.jsx';
 
 const PAGE_SIZE = 20;
 
@@ -62,23 +63,6 @@ function scoreLabel({ score, fullScore }) {
   return fullScore == null ? `${score} 分` : `${score} / ${fullScore} 分`;
 }
 
-function ApiKeyForm({ onSave }) {
-  return (
-    <form className="assignment-toolbar" onSubmit={(event) => {
-      event.preventDefault();
-      const key = new FormData(event.currentTarget).get('apiKey').trim();
-      if (!key) return;
-      localStorage.setItem('up366_api_key', key);
-      event.currentTarget.reset();
-      onSave();
-    }}>
-      <label htmlFor="api-key">API 密钥</label>
-      <input id="api-key" name="apiKey" className="field-input" type="password" required />
-      <button className="btn btn-primary" type="submit">连接</button>
-    </form>
-  );
-}
-
 function UpstreamAssignments({ onOpen }) {
   const [courseId, setCourseId] = useState('');
   const [offset, setOffset] = useState(0);
@@ -114,8 +98,7 @@ function UpstreamAssignments({ onOpen }) {
   return (
     <section className="card assignment-panel" aria-label="天学网作业">
       {!courses && <p className="list-message" role="status">正在加载课程…</p>}
-      {courses?.status === 401 && <ApiKeyForm onSave={retryCourses} />}
-      {courses?.error && <Failure message={courses.status === 401 ? '请输入有效的 API 密钥。' : courses.error}
+      {courses?.error && <Failure message={courses.error}
         onRetry={retryCourses} />}
       {courses?.data && choices.length === 0 && <p className="list-message">天学网暂无可用课程</p>}
       {choices.length > 0 && (
@@ -192,12 +175,10 @@ function AssignmentDetail({ id, onBack }) {
   })).filter((section) => section.questions.length) ?? [];
 
   async function handleDownload(event) {
-    const key = getApiKey();
-    if (!key) return;
     event.preventDefault();
     setDownloadError('');
     try {
-      await api.download(event.currentTarget.href, key);
+      await api.download(event.currentTarget.href);
     } catch (error) {
       setDownloadError(error.message);
     }
@@ -266,26 +247,88 @@ function AssignmentDetail({ id, onBack }) {
   );
 }
 
-export default function App() {
+function Workspace({ account, onAccount, onLogout }) {
   const [reportId, setReportId] = useState(null);
+  const [updating, setUpdating] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [error, setError] = useState('');
 
   function openReport(id) {
     setReportId(id);
     window.scrollTo(0, 0);
   }
 
+  async function logout() {
+    setLoggingOut(true);
+    setError('');
+    try {
+      await api.logout();
+      onLogout();
+    } catch (failure) {
+      setError(failure.message);
+      setLoggingOut(false);
+    }
+  }
+
+  return (
+    <>
+      <header className="assignment-header">
+        <div>
+          <h1>作业中心</h1>
+          <p>{account.username}{account.up366Uid && ` · 天学网 UID ${account.up366Uid}`}</p>
+        </div>
+        <div className="button-row">
+          {account.up366Uid && !updating && <button className="btn" onClick={() => {
+            setReportId(null);
+            setUpdating(true);
+          }}>更新天学网会话</button>}
+          <button className="btn" disabled={loggingOut} onClick={logout}>退出登录</button>
+        </div>
+      </header>
+      {error && <p className="assignment-error" role="alert">{error}</p>}
+      {!account.up366Uid || updating ? (
+        <BindForm uid={account.up366Uid} onCancel={() => setUpdating(false)} onBound={(profile) => {
+          onAccount(profile);
+          setUpdating(false);
+        }} />
+      ) : (
+        <>
+          <div hidden={reportId !== null}><UpstreamAssignments onOpen={openReport} /></div>
+          {reportId !== null && <AssignmentDetail key={reportId} id={reportId} onBack={() => setReportId(null)} />}
+        </>
+      )}
+    </>
+  );
+}
+
+export default function App() {
+  const [account, setAccount] = useState(undefined);
+  const [attempt, setAttempt] = useState(0);
+  const load = useCallback((signal) => api.currentAccount(signal), [attempt]);
+  const session = useRequest(account === undefined ? load : null);
+
+  useEffect(() => {
+    if (session?.data) setAccount(session.data);
+    if (session?.status === 401) setAccount(null);
+  }, [session]);
+
+  useEffect(() => {
+    const expire = () => setAccount(null);
+    window.addEventListener('up366:session-expired', expire);
+    return () => window.removeEventListener('up366:session-expired', expire);
+  }, []);
+
   return (
     <main className="assignment-app">
-      <div hidden={reportId !== null}>
-        <header className="assignment-header">
-          <div>
-            <p>UP366</p>
-            <h1>作业列表</h1>
-          </div>
-        </header>
-        <UpstreamAssignments onOpen={openReport} />
-      </div>
-      {reportId !== null && <AssignmentDetail key={reportId} id={reportId} onBack={() => setReportId(null)} />}
+      {account === undefined && (
+        session?.error && session.status !== 401
+          ? <Failure message={session.error} onRetry={() => setAttempt((value) => value + 1)} />
+          : <p role="status">正在检查登录状态…</p>
+      )}
+      {account === null && <AccountForm onLogin={setAccount} />}
+      {account && <Workspace account={account}
+        onAccount={(profile) => setAccount((current) => current === account ? profile : current)}
+        onLogout={() => setAccount(null)} />}
     </main>
   );
 }

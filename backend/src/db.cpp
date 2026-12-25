@@ -137,6 +137,7 @@ void Database::migrate() {
       {"0003_sync_progress", kMigration0003Sql},
       {"0004_hardening", kMigration0004Sql},
       {"0005_assignment_cache", kMigration0005Sql},
+      {"0006_accounts", kMigration0006Sql},
   }});
 }
 
@@ -176,9 +177,64 @@ json Database::list_reports(const std::string& query, int limit, int offset) {
   return {{"items", std::move(items)}, {"total", total}, {"limit", limit}, {"offset", offset}};
 }
 
-std::optional<int64_t> Database::cached_report_id(const std::string& cache_key) {
+bool Database::create_account(const std::string& username, const std::string& password_hash,
+                              const std::string& token_hash) {
+  return pool_.transact([&](pg::conn& c) {
+    const auto account = db::create_account(c, {.username = username, .password_hash = password_hash});
+    if (!account) return false;
+    db::create_session(c, {.token_hash = token_hash, .account_id = account->id});
+    return true;
+  });
+}
+
+std::optional<AccountCredentials> Database::account_credentials(const std::string& username) {
   pg::conn c(pool_);
-  auto report = db::cached_report_id(c, cache_key);
+  if (auto account = db::account_credentials(c, username))
+    return AccountCredentials{account->id, std::move(account->password_hash)};
+  return std::nullopt;
+}
+
+void Database::create_session(int64_t account_id, const std::string& token_hash) {
+  pg::conn c(pool_);
+  db::create_session(c, {.token_hash = token_hash, .account_id = account_id});
+}
+
+std::optional<Account> Database::session_account(const std::string& token_hash) {
+  pg::conn c(pool_);
+  if (auto account = db::session_account(c, token_hash))
+    return Account{account->id, std::move(account->username), account->up366_uid};
+  return std::nullopt;
+}
+
+void Database::delete_session(const std::string& token_hash) {
+  pg::conn c(pool_);
+  db::delete_session(c, token_hash);
+}
+
+void Database::delete_expired_sessions() {
+  pg::conn c(pool_);
+  db::delete_expired_sessions(c);
+}
+
+std::optional<std::string> Database::bound_cookie(int64_t account_id) {
+  pg::conn c(pool_);
+  if (auto account = db::bound_cookie(c, account_id)) return account->up366_cookie;
+  return std::nullopt;
+}
+
+bool Database::bind_account(int64_t account_id, int64_t uid, const std::string& encrypted_cookie) {
+  pg::conn c(pool_);
+  try {
+    return db::bind_account(c, {.up366_uid = uid, .up366_cookie = encrypted_cookie, .id = account_id}).has_value();
+  } catch (const pg::error& e) {
+    if (e.sqlstate == "23505") return false;
+    throw;
+  }
+}
+
+std::optional<int64_t> Database::cached_report_id(int64_t account_id, const std::string& cache_key) {
+  pg::conn c(pool_);
+  auto report = db::cached_report_id(c, {.source_key = cache_key, .account_id = account_id});
   if (report) return report->id;
   return std::nullopt;
 }
@@ -188,13 +244,13 @@ void Database::delete_expired_assignment_cache() {
   db::delete_expired_assignment_cache(c);
 }
 
-std::optional<json> Database::get_report(int64_t id) {
+std::optional<json> Database::get_report(int64_t id, int64_t account_id) {
   std::optional<db::report_by_id_row> rep;
   std::vector<db::sections_by_report_row> secs;
   std::vector<db::questions_by_report_row> qs;
   pool_.transact([&](pg::conn& c) {
     c.exec(pg::sql{"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"});
-    if (!(rep = db::report_by_id(c, id))) return;
+    if (!(rep = db::report_by_id(c, {.id = id, .account_id = account_id}))) return;
     secs = db::sections_by_report(c, id);
     qs = db::questions_by_report(c, id);
   });
@@ -241,7 +297,7 @@ std::optional<json> Database::get_report(int64_t id) {
   return out;
 }
 
-int64_t Database::upsert_report(const json& payload, const std::string& cache_key) {
+int64_t Database::upsert_report(const json& payload, int64_t account_id, const std::string& cache_key) {
   if (!payload.is_object()) throw std::invalid_argument("Report payload must be a JSON object");
   std::string title = jstr(payload, "title", "未命名练习报告");
   if (title.empty()) title = "未命名练习报告";
@@ -271,7 +327,7 @@ int64_t Database::upsert_report(const json& payload, const std::string& cache_ke
         .source_key = sk, .title = title, .source_url = surl, .tags = tags, .notes = notes,
         .has_score = score.has_value(), .score = score.value_or(0.0),
         .has_full_score = full_score.has_value(), .full_score = full_score.value_or(0.0),
-        .temporary = !cache_key.empty(),
+        .temporary = !cache_key.empty(), .account_id = account_id,
     }).id;
     db::delete_sections_by_report(c, id);
 
@@ -310,7 +366,7 @@ int64_t Database::upsert_report(const json& payload, const std::string& cache_ke
 
 bool Database::update_report_meta(int64_t id, const json& patch) {
   return pool_.transact([&](pg::conn& c) {
-    auto cur = db::report_by_id(c, id);
+    auto cur = db::report_by_id(c, {.id = id, .account_id = 0});
     if (!cur) return false;
     db::update_report_meta(c, {
         .title = patch.contains("title") && patch["title"].is_string() ? patch["title"].get<std::string>() : cur->title,

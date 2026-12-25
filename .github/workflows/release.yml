@@ -37,7 +37,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cmake libpq-dev postgresql-client libcurl4-openssl-dev curl
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cmake libpq-dev postgresql-client libcurl4-openssl-dev libsodium-dev pkg-config curl
 
       - name: Build and test C++20 collector
         run: |
@@ -53,7 +53,7 @@ jobs:
           cmake --build /tmp/libpg-build --target pg_tablegen -j "$(nproc)"
 
           mkdir -p backend/src/generated
-          cat backend/db/schema.sql backend/db/0002_system_stats.sql backend/db/0003_sync_progress.sql backend/db/0004_hardening.sql backend/db/0005_assignment_cache.sql > /tmp/full_schema.sql
+          cat backend/db/schema.sql backend/db/0002_system_stats.sql backend/db/0003_sync_progress.sql backend/db/0004_hardening.sql backend/db/0005_assignment_cache.sql backend/db/0006_accounts.sql > /tmp/full_schema.sql
           /tmp/libpg-build/pg_tablegen "$CI_PG_DSN" /tmp/full_schema.sql backend/src/generated/db_tables.hpp \
             --namespace db \
             --queries backend/db/queries.sql \
@@ -78,11 +78,12 @@ jobs:
       - name: Smoke test libpg migrate, insert_all, hardening & writeback
         env:
           UP366_API_KEY: up366-ci-key
+          UP366_COOKIE_KEY: "0000000000000000000000000000000000000000000000000000000000000000"
         run: |
           UP366_HOST=127.0.0.1 UP366_PORT=18366 UP366_PG_DSN="$CI_PG_DSN" UP366_STATIC_DIR=/tmp UP366_EXPORT_DIR=/tmp/up366_exports \
             ./backend/build/up366-server &
           PID=$!
-          trap "kill $PID 2>/dev/null || true; wait $PID 2>/dev/null || true; rm -rf /tmp/up366_exports" EXIT
+          trap "kill $PID 2>/dev/null || true; wait $PID 2>/dev/null || true; rm -rf /tmp/up366_exports; rm -f /tmp/up366-ci-{alice,bob,old}.cookies" EXIT
 
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:18366/api/health >/dev/null; then break; fi
@@ -109,17 +110,61 @@ jobs:
           grep -q 'Collector Smoke Question' /tmp/up366_exports/formatted_all.json
           api_curl -fsS -X DELETE "http://127.0.0.1:18366/api/reports/$COLLECTOR_ID" | grep -q '"deleted":true'
 
-          CACHE_ID=$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c \
-            "INSERT INTO reports (source_key, title, cache_expires_at) VALUES ('up366-cache:1:ci-task', 'CI Temporary Assignment', now() + interval '168 hours') RETURNING id")
-          api_curl -fsS -X POST 'http://127.0.0.1:18366/api/up366/assignments/import?courseId=1&studyTaskId=ci-task' |
-            python3 -c 'import json, sys; assert json.load(sys.stdin)["id"] == int(sys.argv[1])' "$CACHE_ID"
-          api_curl -fsS 'http://127.0.0.1:18366/api/reports?q=CI%20Temporary%20Assignment' |
-            python3 -c 'import json, sys; assert json.load(sys.stdin)["total"] == 0'
-          psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c \
-            "UPDATE reports SET cache_expires_at = now() WHERE source_key = 'up366-cache:1:ci-task'"
-          test "$(api_curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18366/api/reports/$CACHE_ID")" = 404
-          psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c \
-            "DELETE FROM reports WHERE source_key = 'up366-cache:1:ci-task'"
+          # Verify per-account cache keys, report visibility, export authorization and session revocation.
+          base=http://localhost:18366/api
+          write=(-H 'X-UP366-Request: 1' -H 'Content-Type: application/json')
+          alice=/tmp/up366-ci-alice.cookies
+          bob=/tmp/up366-ci-bob.cookies
+          alice_json='{"username":"ci_alice","password":"ci-alice-password"}'
+          bob_json='{"username":"ci_bob","password":"ci-bob-password"}'
+          status() { curl -sS -o /dev/null -w '%{http_code}' "$@"; }
+
+          test "$(status -X POST -d "$alice_json" "$base/account/register")" = 403
+          test "$(status -c "$alice" "${write[@]}" -d "$alice_json" "$base/account/register")" = 201
+          grep -q '__Host-up366_session' "$alice"
+          test "$(status -c "$bob" "${write[@]}" -d "$bob_json" "$base/account/register")" = 201
+          test "$(status "${write[@]}" -d "$alice_json" "$base/account/register")" = 409
+          test "$(status "${write[@]}" -d '{"username":"ci_alice","password":"incorrect-password"}' "$base/account/login")" = 401
+          curl -fsS -b "$alice" "$base/account" | grep -q '"up366Uid":null'
+          test "$(status -b "$alice" "$base/up366/courses")" = 409
+          test "$(status -H "X-API-Key: $UP366_API_KEY" "$base/up366/courses")" = 401
+          test "$(status -b "$alice" "${write[@]}" -d '{"cookie":"bad"}' "$base/account/up366")" = 400
+
+          # Seed already-bound accounts and cached reports without calling live UP366.
+          psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 <<'SQL'
+          UPDATE app_accounts SET up366_uid = id, up366_cookie = 'fixture'
+          WHERE username IN ('ci_alice', 'ci_bob');
+          INSERT INTO reports (source_key, title, account_id, cache_expires_at)
+          SELECT 'up366-cache:account:' || id || ':1:ci-task', username, id, now() + interval '168 hours'
+          FROM app_accounts WHERE username IN ('ci_alice', 'ci_bob');
+          SQL
+          ALICE_ID=$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c "SELECT id FROM reports WHERE title = 'ci_alice'")
+          BOB_ID=$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c "SELECT id FROM reports WHERE title = 'ci_bob'")
+          task="$base/up366/assignments/import?courseId=1&studyTaskId=ci-task"
+          test "$(status -X POST -b "$alice" "$task")" = 403
+          curl -fsS -b "$alice" "${write[@]}" -X POST "$task" | grep -Fx "{\"id\":$ALICE_ID}"
+          curl -fsS -b "$bob" "${write[@]}" -X POST "$task" | grep -Fx "{\"id\":$BOB_ID}"
+          curl -fsS -b "$alice" "$base/reports/$ALICE_ID" | grep -q '"title":"ci_alice"'
+          curl -fsS -b "$bob" "$base/reports/$BOB_ID/export?format=json" | grep -q '"title": "ci_bob"'
+          test "$(status -b "$bob" "$base/reports/$ALICE_ID")" = 404
+          test "$(status -b "$alice" "$base/reports/$BOB_ID/export")" = 404
+          test "$(status -b "$alice" "$base/reports")" = 401
+          test "$(status -b "$alice" "$base/exports/formatted")" = 401
+          test "$(status -b "$alice" -X POST "$base/admin/flush")" = 401
+          test "$(status -H "X-API-Key: $UP366_API_KEY" "$base/reports/$ALICE_ID")" = 404
+          test "$(status -H "X-API-Key: $UP366_API_KEY" -X DELETE "$base/reports/$ALICE_ID")" = 404
+          psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c "UPDATE reports SET cache_expires_at = now() WHERE title = 'ci_alice'"
+          test "$(status -b "$alice" "$base/reports/$ALICE_ID")" = 404
+
+          cp "$alice" /tmp/up366-ci-old.cookies
+          test "$(status -b "$alice" -X POST "$base/account/logout")" = 403
+          curl -fsS -b "$alice" -c "$alice" "${write[@]}" -X POST "$base/account/logout" >/dev/null
+          test "$(status -b /tmp/up366-ci-old.cookies "$base/account")" = 401
+          curl -fsS -c "$alice" "${write[@]}" -d "$alice_json" "$base/account/login" >/dev/null
+          curl -fsS -b "$alice" "$base/account" | grep -q '"username":"ci_alice"'
+          psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c "UPDATE app_sessions SET expires_at = now()"
+          test "$(status -b "$alice" "$base/account")" = 401
+          psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c "DELETE FROM app_accounts WHERE username IN ('ci_alice', 'ci_bob')"
 
           # Invalid ID -> 400 and path traversal -> 404
           BAD_ID_CODE=$(api_curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18366/api/reports/99999999999999999999999")
@@ -338,6 +383,11 @@ jobs:
             sha256sum -c up366-linux-x86_64.tar.gz.sha256
             tar -xzf up366-linux-x86_64.tar.gz -C "$STAGE"
 
+            if ! dpkg-query -W -f='${db:Status-Status}' libsodium23 2>/dev/null | grep -qx installed; then
+              sudo apt-get update -qq
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libsodium23
+            fi
+
             sudo mkdir -p /opt/up366/bin /opt/up366/data/exports
             sudo chown -R "$DEPLOY_USER:$DEPLOY_USER" /opt/up366
 
@@ -436,6 +486,13 @@ jobs:
             unit_changed=1
             sudo install -m 0644 "$STAGE/deploy/up366-service.service" "$unit"
             sudo systemctl daemon-reload
+            # Provision a stable per-installation encryption key on first deployment.
+            if [ ! -e /opt/up366/account.env ]; then
+              cookie_key=$(openssl rand -hex 32)
+              (umask 077; printf 'UP366_COOKIE_KEY=%s\n' "$cookie_key" > "$STAGE/account.env")
+              install -m 0600 "$STAGE/account.env" /opt/up366/account.env
+              unset cookie_key
+            fi
             sudo systemctl restart up366-service
 
             healthy=0
@@ -448,6 +505,11 @@ jobs:
             done
             if [ "$healthy" = 0 ]; then
               sudo journalctl -u up366-service -n 30 --no-pager >&2 || true
+              rollback "$LINENO"
+            fi
+            account_status=$(curl -sS -o "$STAGE/account-check.json" -w '%{http_code}' http://127.0.0.1:18366/api/account)
+            if [ "$account_status" != 401 ] || ! grep -q '"error"' "$STAGE/account-check.json"; then
+              echo "Account API did not reject an anonymous request" >&2
               rollback "$LINENO"
             fi
             nginx_reload_attempted=1

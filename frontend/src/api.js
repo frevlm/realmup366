@@ -1,17 +1,12 @@
 const BASE = '/api';
 
-export function getApiKey() {
-  return typeof localStorage !== 'undefined' ? localStorage.getItem('up366_api_key') : null;
-}
-
 async function request(path, options = {}) {
   const { headers: extraHeaders, ...rest } = options;
-  const apiKey = getApiKey();
   const res = await fetch(`${BASE}${path}`, {
     ...rest,
     headers: {
       ...(rest.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(apiKey ? { 'X-API-Key': apiKey } : {}),
+      ...(rest.method === 'POST' ? { 'X-UP366-Request': '1' } : {}),
       ...(extraHeaders || {}),
     },
   });
@@ -21,9 +16,12 @@ async function request(path, options = {}) {
     data = text ? JSON.parse(text) : null;
   } catch {
     if (res.ok) throw new Error('服务返回的内容不是 JSON');
-    data = { error: text };
+    data = null;
   }
   if (!res.ok) {
+    if (res.status === 401 && (path.startsWith('/up366/') || /^\/reports\/\d+$/.test(path))) {
+      window.dispatchEvent(new Event('up366:session-expired'));
+    }
     const error = new Error(data?.error || `HTTP ${res.status}`);
     error.status = res.status;
     throw error;
@@ -31,12 +29,10 @@ async function request(path, options = {}) {
   return data;
 }
 
-async function download(url, apiKey) {
-  const res = await fetch(url, {
-    mode: 'same-origin',
-    headers: { 'X-API-Key': apiKey },
-  });
+async function download(url) {
+  const res = await fetch(url, { mode: 'same-origin' });
   if (!res.ok) {
+    if (res.status === 401) window.dispatchEvent(new Event('up366:session-expired'));
     const data = await res.json().catch(() => null);
     throw new Error(data?.error || 'HTTP ' + res.status);
   }
@@ -52,7 +48,14 @@ async function download(url, apiKey) {
   setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 }
 
+const post = (path, body) => request(path, { method: 'POST', body: JSON.stringify(body) });
+
 export const api = {
+  currentAccount: (signal) => request('/account', { signal }),
+  register: (credentials) => post('/account/register', credentials),
+  login: (credentials) => post('/account/login', credentials),
+  logout: () => post('/account/logout'),
+  bindUp366: (cookie) => post('/account/up366', { cookie }),
   getReport: (id, signal) => request(`/reports/${id}`, { signal }),
   listCourses: (signal) => request('/up366/courses', { signal }),
   listAssignments: (params, signal) =>

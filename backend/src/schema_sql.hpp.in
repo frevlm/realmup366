@@ -9,4 +9,6 @@ inline constexpr std::string_view kMigration0003Sql = R"UP366SQL3(@UP366_MIGRATI
 inline constexpr std::string_view kMigration0004Sql = R"UP366SQL4(@UP366_MIGRATION_0004_SQL@)UP366SQL4";
 inline constexpr std::string_view kMigration0005Sql = R"UP366SQL5(@UP366_MIGRATION_0005_SQL@)UP366SQL5";
 
+inline constexpr std::string_view kMigration0006Sql = R"UP366SQL6(@UP366_MIGRATION_0006_SQL@)UP366SQL6";
+
 } // namespace up366

@@ -12,6 +12,7 @@ Environment=UP366_HOST=127.0.0.1
 Environment=UP366_PORT=18366
 Environment=UP366_STATIC_DIR=/opt/up366/dist
 Environment=UP366_EXPORT_DIR=/opt/up366/data/exports
+EnvironmentFile=-/opt/up366/account.env
 EnvironmentFile=/opt/up366/env
 ExecStart=/opt/up366/bin/up366-server
 Restart=always

@@ -2,11 +2,8 @@
 
 #include <algorithm>
 #include <chrono>
-#include <fstream>
 #include <iomanip>
-#include <iostream>
 #include <sstream>
-#include <sys/stat.h>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -58,8 +55,11 @@ class CurlClient {
     curl_easy_reset(curl_);
     curl_easy_setopt(curl_, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl_, CURLOPT_ACCEPT_ENCODING, "");
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+        deadline_ - std::chrono::steady_clock::now()).count();
+    if (remaining <= 0) throw UpstreamError(504, "天学网请求超时，请稍后重试");
     curl_easy_setopt(curl_, CURLOPT_CONNECTTIMEOUT, 10L);
-    curl_easy_setopt(curl_, CURLOPT_TIMEOUT, 25L);
+    curl_easy_setopt(curl_, CURLOPT_TIMEOUT_MS, static_cast<long>(std::min(remaining, decltype(remaining){25000})));
     curl_easy_setopt(curl_, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl_, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(curl_, CURLOPT_WRITEDATA, &r.body);
@@ -98,6 +98,7 @@ class CurlClient {
 
  private:
   CURL* curl_ = nullptr;
+  const std::chrono::steady_clock::time_point deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(50);
 };
 
 const json& upstream_result(const json& response) {
@@ -107,7 +108,7 @@ const json& upstream_result(const json& response) {
 }
 
 bool is_auth_failure(const HttpResp& resp, const json& j) {
-  if (resp.status == 401 || resp.status == 403) return true;
+  if (resp.status == 401 || resp.status == 403 || (resp.status >= 300 && resp.status < 400)) return true;
   const auto& result = upstream_result(j);
   if (!result.contains("code") || !result["code"].is_number_integer()) return false;
   int code = result["code"].get<int>();
@@ -123,31 +124,13 @@ bool is_auth_failure(const HttpResp& resp, const json& j) {
   return false;
 }
 
-std::string load_cookie(const std::string& path) {
-  struct stat st{};
-  if (stat(path.c_str(), &st) != 0)
-    throw up366::collector::UpstreamError(503, "请先在服务器配置天学网会话");
-  if ((st.st_mode & 0077) != 0)
-    std::cerr << "[up366-collector] WARN: session file permissions should be 0600: " << path << '\n';
-  std::ifstream ifs(path);
-  if (!ifs) throw up366::collector::UpstreamError(503, "无法读取天学网会话文件");
-  std::ostringstream os; os << ifs.rdbuf();
-  json cfg = json::parse(os.str(), nullptr, false);
-  if (!cfg.is_object() || !cfg.contains("cookie") || !cfg["cookie"].is_string())
-    throw up366::collector::UpstreamError(503, "天学网会话文件格式有误");
-  std::string cookie = cfg["cookie"].get<std::string>();
-  if (cookie.empty() || cookie.find_first_of("\r\n") != std::string::npos)
-    throw up366::collector::UpstreamError(503, "天学网会话文件格式有误");
-  return cookie;
-}
-
 json post(CurlClient& client, const std::string& cookie, const std::string& url,
           const std::string& form, const std::string& origin, const std::string& error,
           json::value_t data_type = json::value_t::object) {
   const auto response = client.post_form(url, form, origin, cookie);
   auto body = json::parse(response.body, nullptr, false);
   if (is_auth_failure(response, body))
-    throw UpstreamError(503, "天学网会话已失效，请更新服务器上的 session.json");
+    throw UpstreamError(424, "天学网会话已失效，请更新绑定的 Cookie");
   if (response.status == 429)
     throw UpstreamError(429, "天学网请求过于频繁，请稍后重试");
   const auto& result = upstream_result(body);
@@ -189,12 +172,43 @@ std::string date_param(int64_t timestamp, std::chrono::days padding) {
   return formatted.str();
 }
 
+int64_t identify(CurlClient& client, const std::string& cookie) {
+  const auto user = post(client, cookie, "https://user-api.up366.cn/client/user/currentuser", "",
+                         "https://student.up366.cn", "无法确认天学网会话");
+  const auto uid = integer_field(user["data"], "uid");
+  if (uid <= 0) throw UpstreamError(424, "无法识别天学网学生账号，请检查 Cookie");
+  return uid;
+}
+
+void verify(CurlClient& client, const StudentSession& session) {
+  if (identify(client, session.cookie) != session.uid)
+    throw UpstreamError(424, "天学网会话与绑定账号不一致，请更新 Cookie");
+}
+
+json finished(CurlClient& client, const std::string& cookie, int64_t course_id) {
+  const auto response = post(client, cookie, "https://studytask-api.up366.cn/client/student/all/course/finish/job/v2",
+                             "courseId=" + std::to_string(course_id) + "&version=",
+                             "https://student.up366.cn", "读取天学网作业列表失败");
+  require_list(response["data"], "finishedList");
+  return response["data"]["finishedList"];
+}
+
+bool matches_course(const json& item, const std::string& course) {
+  const auto item_course = id_field(item, "courseId");
+  return item_course.empty() || item_course == course;
+}
+
 } // namespace
 
-json list_courses(const std::string& session_file) {
-  const auto cookie = load_cookie(session_file);
+int64_t current_student_uid(const std::string& cookie) {
   CurlClient client;
-  const auto response = post(client, cookie, "https://course-api.up366.cn/client/course/list-of-student/v2",
+  return identify(client, cookie);
+}
+
+json list_courses(const StudentSession& session) {
+  CurlClient client;
+  verify(client, session);
+  const auto response = post(client, session.cookie, "https://course-api.up366.cn/client/course/list-of-student/v2",
                              "status=1&pager.pageSize=999", "https://student.up366.cn", "读取天学网课程失败");
   require_list(response["data"], "list");
   json items = json::array();
@@ -208,13 +222,9 @@ json list_courses(const std::string& session_file) {
   return {{"items", std::move(items)}};
 }
 
-json list_assignments(const std::string& session_file, int64_t course_id, int limit, int offset) {
-  const auto cookie = load_cookie(session_file);
+json list_assignments(const StudentSession& session, int64_t course_id, int limit, int offset) {
   CurlClient client;
-  const auto response = post(client, cookie, "https://studytask-api.up366.cn/client/student/all/course/finish/job/v2",
-                             "courseId=" + std::to_string(course_id) + "&version=",
-                             "https://student.up366.cn", "读取天学网作业列表失败");
-  require_list(response["data"], "finishedList");
+  verify(client, session);
   struct Assignment {
     std::string id;
     std::string title;
@@ -223,9 +233,8 @@ json list_assignments(const std::string& session_file, int64_t course_id, int li
   std::vector<Assignment> assignments;
   std::unordered_set<std::string> seen;
   const auto course_param = std::to_string(course_id);
-  for (const auto& item : response["data"]["finishedList"]) {
-    const auto item_course = id_field(item, "courseId");
-    if (!item_course.empty() && item_course != course_param) continue;
+  for (const auto& item : finished(client, session.cookie, course_id)) {
+    if (!matches_course(item, course_param)) continue;
     auto id = id_field(item, "studyTaskId");
     if (id.empty() || !seen.insert(id).second) continue;
     auto title = text_field(item, "studyTaskName");
@@ -252,7 +261,7 @@ json list_assignments(const std::string& session_file, int64_t course_id, int li
   if (earliest) {
     // Completion dates can differ from the dates used in the course catalog.
     constexpr auto padding = std::chrono::days{7};
-    const auto catalog = post(client, cookie, "https://studytask-api.up366.cn/client/student/all/course/range/job",
+    const auto catalog = post(client, session.cookie, "https://studytask-api.up366.cn/client/student/all/course/range/job",
                               "courseId=" + course_param + "&beginTime=" + date_param(earliest, -padding) +
                                   "&endTime=" + date_param(latest, padding),
                               "https://student.up366.cn", "读取天学网作业标题失败", json::value_t::array);
@@ -276,17 +285,19 @@ json list_assignments(const std::string& session_file, int64_t course_id, int li
   return {{"items", std::move(items)}, {"total", assignments.size()}};
 }
 
-json fetch_assignment(const std::string& session_file, int64_t course_id, const std::string& task_id) {
-  const auto cookie = load_cookie(session_file);
+json fetch_assignment(const StudentSession& session, int64_t course_id, const std::string& task_id) {
   CurlClient client;
-  const auto user = post(client, cookie, "https://user-api.up366.cn/client/user/currentuser", "",
-                         "https://student.up366.cn", "无法确认天学网会话");
-  const auto uid = integer_field(user["data"], "uid");
-  if (uid <= 0) throw UpstreamError(502, "无法确认天学网会话");
+  verify(client, session);
+  const auto course = std::to_string(course_id);
+  const auto tasks = finished(client, session.cookie, course_id);
+  if (std::none_of(tasks.begin(), tasks.end(), [&](const auto& item) {
+        return matches_course(item, course) && id_field(item, "studyTaskId") == task_id;
+      }))
+    throw UpstreamError(404, "当前天学网账号没有这份已完成作业");
 
-  const auto query = "courseId=" + std::to_string(course_id) + "&studyTaskId=" + client.escape(task_id);
-  const auto form = query + "&uid=" + std::to_string(uid) + "&batchId=&resetQuestionNo2=0";
-  const auto report = post(client, cookie, "https://user-report-api.up366.cn/client/user/study-task/task-test/report-v2",
+  const auto query = "courseId=" + course + "&studyTaskId=" + client.escape(task_id);
+  const auto form = query + "&uid=" + std::to_string(session.uid) + "&batchId=&resetQuestionNo2=0";
+  const auto report = post(client, session.cookie, "https://user-report-api.up366.cn/client/user/study-task/task-test/report-v2",
                            form, "https://report1.up366.cn", "拉取天学网作业详情失败");
   auto payload = parse_report_v2(report, task_id, "",
       "https://report1.up366.cn/#/report1-html/studytask-student-general-pc?" + query);
