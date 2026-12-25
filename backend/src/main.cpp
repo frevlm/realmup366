@@ -302,7 +302,8 @@ int main() {
     run_guarded(r, [&] {
       const auto account = accounts.authenticate(req);
       if (!account) return send_j(r, 401, {{"error", "请先登录"}});
-      send_j(r, 200, up366::collector::list_courses(accounts.upstream_session(*account)));
+      const auto uid = accounts.binding_uid(*account, req);
+      send_j(r, 200, up366::collector::list_courses(accounts.upstream_session(*account, uid)));
     });
   });
 
@@ -315,7 +316,8 @@ int main() {
       const auto offset = parse_int(req.has_param("offset") ? req.get_param_value("offset") : "0");
       if (!course || *course <= 0 || !limit || *limit < 1 || *limit > 50 || !offset || *offset < 0)
         return send_j(r, 400, {{"error", "无效的课程或分页参数"}});
-      send_j(r, 200, up366::collector::list_assignments(accounts.upstream_session(*account), *course, *limit, *offset));
+      const auto uid = accounts.binding_uid(*account, req);
+      send_j(r, 200, up366::collector::list_assignments(accounts.upstream_session(*account, uid), *course, *limit, *offset));
     });
   });
 
@@ -324,18 +326,18 @@ int main() {
     run_guarded(r, [&] {
       const auto account = accounts.authenticate(req);
       if (!account) return send_j(r, 401, {{"error", "请先登录"}});
-      if (!account->up366_uid) return send_j(r, 409, {{"error", "请先绑定天学网账号"}});
+      const auto uid = accounts.binding_uid(*account, req);
       const auto course = parse_i64(req.get_param_value("courseId"));
       const auto task = req.get_param_value("studyTaskId");
       if (!course || *course <= 0 || task.empty() || task.size() > 256 || task.find('\0') != std::string::npos)
         return send_j(r, 400, {{"error", "无效的课程或作业编号"}});
-      const auto cache_key = "up366-cache:account:" + std::to_string(account->id) + ":" +
-                             std::to_string(*course) + ":" + task;
+      const auto cache_key = "up366-cache:binding:" + std::to_string(account->id) + ":" +
+                             std::to_string(uid) + ":" + std::to_string(*course) + ":" + task;
       if (const auto id = db.cached_report_id(account->id, cache_key)) return send_j(r, 200, {{"id", *id}});
       const std::unique_lock lock(assignment_import[account->id % assignment_import.size()], std::try_to_lock);
       if (!lock.owns_lock()) return send_j(r, 409, {{"error", "有作业正在拉取，请稍后重试"}});
       if (const auto id = db.cached_report_id(account->id, cache_key)) return send_j(r, 200, {{"id", *id}});
-      auto report = up366::collector::fetch_assignment(accounts.upstream_session(*account), *course, task);
+      auto report = up366::collector::fetch_assignment(accounts.upstream_session(*account, uid), *course, task);
       send_j(r, 200, {{"id", db.upsert_report(report, account->id, cache_key)}});
     });
   });

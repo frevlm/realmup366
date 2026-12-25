@@ -31,6 +31,7 @@ FetchContent_MakeAvailable(httplib nlohmann_json)
 
 find_package(Threads REQUIRED)
 find_package(CURL REQUIRED)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
 
@@ -59,6 +60,7 @@ target_link_libraries(up366-server PRIVATE
   pg_writeback
   Threads::Threads
   CURL::libcurl
+  OpenSSL::Crypto
   PkgConfig::SODIUM
 )
 
@@ -71,6 +73,8 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0003_sync_progress.sql" UP366_MIGRATIO
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0004_hardening.sql" UP366_MIGRATION_0004_SQL)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0005_assignment_cache.sql" UP366_MIGRATION_0005_SQL)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0006_accounts.sql" UP366_MIGRATION_0006_SQL)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0007_up366_login.sql" UP366_MIGRATION_0007_SQL)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0008_up366_bindings.sql" UP366_MIGRATION_0008_SQL)
 configure_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/src/schema_sql.hpp.in"
   "${CMAKE_CURRENT_BINARY_DIR}/generated/schema_sql.hpp"

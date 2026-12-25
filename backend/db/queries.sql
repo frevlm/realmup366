@@ -194,19 +194,23 @@ SELECT id, password_hash FROM app_accounts WHERE username = :username;
 INSERT INTO app_sessions (token_hash, account_id) VALUES (:token_hash, :account_id);
 
 -- name: session_account :opt
-SELECT a.id, a.username, a.up366_uid
+SELECT a.id, a.username
 FROM app_sessions s
 JOIN app_accounts a ON a.id = s.account_id
-WHERE s.token_hash = :token_hash AND s.expires_at > now();
+WHERE s.token_hash = :token_hash AND s.expires_at > now() AND a.username IS NOT NULL;
+
+-- name: bound_up366_uids :many
+SELECT up366_uid FROM up366_bindings WHERE account_id = :account_id ORDER BY up366_uid;
 
 -- name: bound_cookie :opt
-SELECT up366_cookie FROM app_accounts WHERE id = :id;
+SELECT up366_cookie FROM up366_bindings WHERE account_id = :account_id AND up366_uid = :up366_uid;
 
--- name: bind_account :opt
-UPDATE app_accounts
-SET up366_uid = :up366_uid, up366_cookie = :up366_cookie
-WHERE id = :id AND (up366_uid IS NULL OR up366_uid = :up366_uid)
-RETURNING id;
+-- name: upsert_up366_binding :opt
+INSERT INTO up366_bindings (up366_uid, account_id, up366_cookie)
+VALUES (:up366_uid, :account_id, :up366_cookie)
+ON CONFLICT (up366_uid) DO UPDATE SET up366_cookie = EXCLUDED.up366_cookie
+WHERE up366_bindings.account_id = EXCLUDED.account_id
+RETURNING up366_uid;
 
 -- name: delete_session :exec
 DELETE FROM app_sessions WHERE token_hash = :token_hash;

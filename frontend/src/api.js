@@ -19,7 +19,8 @@ async function request(path, options = {}) {
     data = null;
   }
   if (!res.ok) {
-    if (res.status === 401 && (path.startsWith('/up366/') || /^\/reports\/\d+$/.test(path))) {
+    if (res.status === 401 && (data?.code === 'session_required' || path.startsWith('/up366/') ||
+      /^\/reports\/\d+$/.test(path))) {
       window.dispatchEvent(new Event('up366:session-expired'));
     }
     const error = new Error(data?.error || `HTTP ${res.status}`);
@@ -49,19 +50,22 @@ async function download(url) {
 }
 
 const post = (path, body) => request(path, { method: 'POST', body: JSON.stringify(body) });
+const bindingQuery = (up366Uid) => up366Uid ? `?${new URLSearchParams({ up366Uid })}` : '';
 
 export const api = {
   currentAccount: (signal) => request('/account', { signal }),
   register: (credentials) => post('/account/register', credentials),
   login: (credentials) => post('/account/login', credentials),
+  bindNativeUp366: (credentials, uid) => post(`/account/up366/bind${bindingQuery(uid)}`, credentials),
   logout: () => post('/account/logout'),
-  bindUp366: (cookie) => post('/account/up366', { cookie }),
+  bindUp366: (cookie, uid) => post(`/account/up366${bindingQuery(uid)}`, { cookie }),
   getReport: (id, signal) => request(`/reports/${id}`, { signal }),
-  listCourses: (signal) => request('/up366/courses', { signal }),
+  listCourses: (uid, signal) => request(`/up366/courses${bindingQuery(uid)}`, { signal }),
   listAssignments: (params, signal) =>
     request(`/up366/assignments?${new URLSearchParams(params)}`, { signal }),
-  openAssignment: (courseId, studyTaskId) =>
-    request(`/up366/assignments/import?${new URLSearchParams({ courseId, studyTaskId })}`, { method: 'POST' }),
+  openAssignment: (up366Uid, courseId, studyTaskId, signal) =>
+    request(`/up366/assignments/import?${new URLSearchParams({ up366Uid, courseId, studyTaskId })}`,
+      { method: 'POST', signal }),
   reportExportUrl: (id, format, onlyWrong) =>
     `${BASE}/reports/${id}/export?${new URLSearchParams({ format, scope: onlyWrong ? 'wrong' : 'all' })}`,
   overview: () => request('/overview'),

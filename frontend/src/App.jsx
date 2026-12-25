@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
-import { AccountForm, BindForm } from './components/AccountForms.jsx';
+import { AccountForm, BindForm, Up366Form } from './components/AccountForms.jsx';
 
 const PAGE_SIZE = 20;
 
@@ -63,35 +63,42 @@ function scoreLabel({ score, fullScore }) {
   return fullScore == null ? `${score} 分` : `${score} / ${fullScore} 分`;
 }
 
-function UpstreamAssignments({ onOpen }) {
+function UpstreamAssignments({ uid, onOpen }) {
   const [courseId, setCourseId] = useState('');
   const [offset, setOffset] = useState(0);
   const [courseAttempt, setCourseAttempt] = useState(0);
   const [pageAttempt, setPageAttempt] = useState(0);
   const [pending, setPending] = useState(null);
   const [failure, setFailure] = useState(null);
+  const openRequest = useRef(null);
+  useEffect(() => () => openRequest.current?.abort(), []);
   const retryCourses = () => setCourseAttempt((value) => value + 1);
   const retryPage = () => setPageAttempt((value) => value + 1);
-  const loadCourses = useCallback((signal) => api.listCourses(signal), [courseAttempt]);
+  const loadCourses = useCallback((signal) => api.listCourses(uid, signal), [uid, courseAttempt]);
   const courses = useRequest(loadCourses);
   const choices = courses?.data?.items ?? [];
   const selectedCourse = courseId || choices[0]?.id;
   const loadPage = useCallback(
-    (signal) => api.listAssignments({ courseId: selectedCourse, limit: PAGE_SIZE, offset }, signal),
-    [selectedCourse, offset, pageAttempt],
+    (signal) => api.listAssignments({ up366Uid: uid, courseId: selectedCourse, limit: PAGE_SIZE, offset }, signal),
+    [uid, selectedCourse, offset, pageAttempt],
   );
   const page = useRequest(selectedCourse ? loadPage : null);
 
   async function open(taskId) {
+    const controller = new AbortController();
+    openRequest.current = controller;
     setPending(taskId);
     setFailure(null);
     try {
-      const { id } = await api.openAssignment(selectedCourse, taskId);
-      onOpen(id);
+      const { id } = await api.openAssignment(uid, selectedCourse, taskId, controller.signal);
+      if (!controller.signal.aborted) onOpen(id);
     } catch (error) {
-      setFailure({ taskId, message: error.message });
+      if (!controller.signal.aborted) setFailure({ taskId, message: error.message });
     } finally {
-      setPending(null);
+      if (!controller.signal.aborted) {
+        openRequest.current = null;
+        setPending(null);
+      }
     }
   }
 
@@ -248,10 +255,15 @@ function AssignmentDetail({ id, onBack }) {
 }
 
 function Workspace({ account, onAccount, onLogout }) {
+  const [selectedUid, setSelectedUid] = useState(null);
   const [reportId, setReportId] = useState(null);
-  const [updating, setUpdating] = useState(false);
+  const [binding, setBinding] = useState(null);
+  const [manualBinding, setManualBinding] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [error, setError] = useState('');
+  const uid = selectedUid ?? account.up366Uids[0];
+  const editing = !uid || binding !== null;
+  const refreshUid = binding?.uid;
 
   function openReport(id) {
     setReportId(id);
@@ -270,30 +282,52 @@ function Workspace({ account, onAccount, onLogout }) {
     }
   }
 
+  function closeBinding() {
+    setManualBinding(false);
+    setBinding(null);
+  }
+
+  function finishBinding(profile) {
+    setSelectedUid(profile.boundUp366Uid);
+    setReportId(null);
+    onAccount(profile);
+    closeBinding();
+  }
+
   return (
     <>
       <header className="assignment-header">
         <div>
           <h1>作业中心</h1>
-          <p>{account.username}{account.up366Uid && ` · 天学网 UID ${account.up366Uid}`}</p>
+          <p>{account.username}</p>
         </div>
         <div className="button-row">
-          {account.up366Uid && !updating && <button className="btn" onClick={() => {
-            setReportId(null);
-            setUpdating(true);
-          }}>更新天学网会话</button>}
           <button className="btn" disabled={loggingOut} onClick={logout}>退出登录</button>
         </div>
       </header>
       {error && <p className="assignment-error" role="alert">{error}</p>}
-      {!account.up366Uid || updating ? (
-        <BindForm uid={account.up366Uid} onCancel={() => setUpdating(false)} onBound={(profile) => {
-          onAccount(profile);
-          setUpdating(false);
-        }} />
+      {!editing && (
+        <div className="assignment-toolbar">
+          <label htmlFor="active-up366-account">天学网账号</label>
+          <select id="active-up366-account" className="field-input" value={uid} onChange={(event) => {
+            setSelectedUid(event.target.value);
+            setReportId(null);
+          }}>
+            {account.up366Uids.map((value) => <option key={value} value={value}>UID {value}</option>)}
+          </select>
+          <button className="btn" onClick={() => setBinding({ uid })}>更新会话</button>
+          <button className="btn" onClick={() => setBinding({})}>绑定其他账号</button>
+        </div>
+      )}
+      {editing ? (
+        manualBinding
+          ? <BindForm uid={refreshUid} onCancel={uid ? closeBinding : undefined} onBound={finishBinding}
+              onAlternative={() => setManualBinding(false)} />
+          : <Up366Form uid={refreshUid} onSuccess={finishBinding}
+              onCancel={uid ? closeBinding : undefined} onAlternative={() => setManualBinding(true)} />
       ) : (
         <>
-          <div hidden={reportId !== null}><UpstreamAssignments onOpen={openReport} /></div>
+          <div hidden={reportId !== null}><UpstreamAssignments key={uid} uid={uid} onOpen={openReport} /></div>
           {reportId !== null && <AssignmentDetail key={reportId} id={reportId} onBack={() => setReportId(null)} />}
         </>
       )}

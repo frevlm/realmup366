@@ -20,6 +20,8 @@ struct StudentSession {
 };
 
 int64_t current_student_uid(const std::string& cookie);
+StudentSession login_student(const std::string& username, const std::string& password,
+                             const std::string& captcha_token);
 nlohmann::json list_courses(const StudentSession& session);
 nlohmann::json list_assignments(const StudentSession& session, int64_t course_id, int limit, int offset);
 nlohmann::json fetch_assignment(const StudentSession& session, int64_t course_id, const std::string& task_id);

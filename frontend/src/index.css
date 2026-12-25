@@ -76,5 +76,6 @@ button,input,textarea{font:inherit}
 .account-form label{font-size:14px;font-weight:600}
 .account-form .field-input{margin-bottom:6px}
 .account-form .button-row{margin-top:6px}
+.account-captcha{width:100%;height:230px;border:0}
 .binding-steps{padding-inline-start:22px;margin-top:0;color:var(--tx2);font-size:14px;overflow-wrap:anywhere}
 .binding-steps li+li{margin-top:6px}

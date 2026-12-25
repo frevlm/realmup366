@@ -1,5 +1,88 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
+import { up366Captcha } from '../up366Captcha.js';
+
+export function Up366Form({ onSuccess, onAlternative, onCancel, uid }) {
+  const [challenging, setChallenging] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const captchaFrame = useRef(null);
+  const credentials = useRef(null);
+
+  useEffect(() => {
+    async function onCaptcha(event) {
+      if (event.source !== captchaFrame.current?.contentWindow || event.origin !== 'null' || !credentials.current) return;
+      const { type, token } = event.data ?? {};
+      if (type === 'up366-captcha-error') {
+        cancelChallenge();
+        setError('无法加载天学网滑块验证，请重试');
+        return;
+      }
+      if (type !== 'up366-captcha-solved' || typeof token !== 'string' || !token || token.length > 4096) return;
+
+      const request = { ...credentials.current, captchaToken: token };
+      cancelChallenge();
+      setPending(true);
+      try {
+        const profile = await api.bindNativeUp366(request, uid);
+        onSuccess(profile);
+      } catch (failure) {
+        setError(failure.message);
+      } finally {
+        setPending(false);
+      }
+    }
+
+    window.addEventListener('message', onCaptcha);
+    return () => window.removeEventListener('message', onCaptcha);
+  }, [onSuccess, uid]);
+
+  function cancelChallenge() {
+    credentials.current = null;
+    setChallenging(false);
+  }
+
+  function submit(event) {
+    event.preventDefault();
+    if (challenging || pending) return;
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    credentials.current = { username: values.get('username').trim(), password: values.get('password') };
+    form.elements.password.value = '';
+    setError('');
+    setChallenging(true);
+  }
+
+  return (
+    <section className="card account-card">
+      <h2>{uid ? `更新天学网会话（UID ${uid}）` : '绑定天学网账号'}</h2>
+      <form className="account-form" onSubmit={submit}>
+        <label htmlFor="up366-username">天学网账号或手机号</label>
+        <input id="up366-username" name="username" className="field-input" autoComplete="username"
+          autoCapitalize="none" spellCheck={false} required maxLength={30} disabled={challenging || pending} />
+        <label htmlFor="up366-password">天学网密码</label>
+        <input id="up366-password" name="password" className="field-input" type="password"
+          autoComplete="current-password" required maxLength={15} disabled={challenging || pending} />
+        {challenging && <iframe ref={captchaFrame} className="account-captcha" title="天学网滑块验证"
+          srcDoc={up366Captcha} sandbox="allow-scripts" />}
+        {error && <div className="assignment-error" role="alert">{error}</div>}
+        <div className="button-row">
+          {challenging ? <button className="btn" type="button" onClick={cancelChallenge}>取消验证</button> : (
+            <>
+              <button className="btn btn-primary" type="submit" disabled={pending}>
+                {pending ? '正在验证天学网账号…' : uid ? '验证并更新' : '验证并绑定'}
+              </button>
+              <button className="btn" type="button" disabled={pending} onClick={onAlternative}>
+                使用 Cookie
+              </button>
+              {onCancel && <button className="btn" type="button" disabled={pending} onClick={onCancel}>取消</button>}
+            </>
+          )}
+        </div>
+      </form>
+    </section>
+  );
+}
 
 export function AccountForm({ onLogin }) {
   const [registering, setRegistering] = useState(false);
@@ -28,7 +111,7 @@ export function AccountForm({ onLogin }) {
     <section className="card account-card">
       <h1>UP366 作业中心</h1>
       <form className="account-form" onSubmit={submit}>
-        <label htmlFor="account-username">用户名</label>
+        <label htmlFor="account-username">本站用户名</label>
         <input id="account-username" name="username" className="field-input" autoComplete="username"
           autoCapitalize="none" spellCheck={false} required minLength={3} maxLength={32}
           pattern="[A-Za-z0-9_]+" placeholder={registering ? '3–32 位字母、数字或下划线' : undefined} />
@@ -52,7 +135,7 @@ export function AccountForm({ onLogin }) {
   );
 }
 
-export function BindForm({ uid, onCancel, onBound }) {
+export function BindForm({ uid, onCancel, onBound, onAlternative }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
 
@@ -64,7 +147,7 @@ export function BindForm({ uid, onCancel, onBound }) {
     setPending(true);
     setError('');
     try {
-      onBound(await api.bindUp366(cookie));
+      onBound(await api.bindUp366(cookie, uid));
     } catch (failure) {
       setError(failure.message);
     } finally {
@@ -74,7 +157,7 @@ export function BindForm({ uid, onCancel, onBound }) {
 
   return (
     <section className="card account-card">
-      <h2>{uid ? '更新天学网会话' : '绑定天学网账号'}</h2>
+      <h2>{uid ? `更新天学网会话（UID ${uid}）` : '绑定天学网账号'}</h2>
       <ol className="binding-steps">
         <li>打开 <a href="https://student.up366.cn/" target="_blank" rel="noreferrer">天学网学生端</a>，登录自己的账号。</li>
         <li>在浏览器开发者工具的「网络」面板中刷新页面，打开发往 <code>user-api.up366.cn</code> 的 <code>currentuser</code> 请求。</li>
@@ -89,7 +172,8 @@ export function BindForm({ uid, onCancel, onBound }) {
           <button className="btn btn-primary" type="submit" disabled={pending}>
             {pending ? '正在验证…' : uid ? '验证并更新' : '验证并绑定'}
           </button>
-          {uid && <button className="btn" type="button" disabled={pending} onClick={onCancel}>取消</button>}
+          <button className="btn" type="button" disabled={pending} onClick={onAlternative}>使用天学网账号</button>
+          {onCancel && <button className="btn" type="button" disabled={pending} onClick={onCancel}>取消</button>}
         </div>
       </form>
     </section>

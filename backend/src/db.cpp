@@ -138,6 +138,8 @@ void Database::migrate() {
       {"0004_hardening", kMigration0004Sql},
       {"0005_assignment_cache", kMigration0005Sql},
       {"0006_accounts", kMigration0006Sql},
+      {"0007_up366_login", kMigration0007Sql},
+      {"0008_up366_bindings", kMigration0008Sql},
   }});
 }
 
@@ -189,8 +191,8 @@ bool Database::create_account(const std::string& username, const std::string& pa
 
 std::optional<AccountCredentials> Database::account_credentials(const std::string& username) {
   pg::conn c(pool_);
-  if (auto account = db::account_credentials(c, username))
-    return AccountCredentials{account->id, std::move(account->password_hash)};
+  if (auto account = db::account_credentials(c, username); account && account->password_hash)
+    return AccountCredentials{account->id, std::move(*account->password_hash)};
   return std::nullopt;
 }
 
@@ -201,8 +203,8 @@ void Database::create_session(int64_t account_id, const std::string& token_hash)
 
 std::optional<Account> Database::session_account(const std::string& token_hash) {
   pg::conn c(pool_);
-  if (auto account = db::session_account(c, token_hash))
-    return Account{account->id, std::move(account->username), account->up366_uid};
+  if (auto account = db::session_account(c, token_hash); account && account->username)
+    return Account{account->id, std::move(*account->username)};
   return std::nullopt;
 }
 
@@ -216,20 +218,24 @@ void Database::delete_expired_sessions() {
   db::delete_expired_sessions(c);
 }
 
-std::optional<std::string> Database::bound_cookie(int64_t account_id) {
+std::vector<int64_t> Database::bound_up366_uids(int64_t account_id) {
   pg::conn c(pool_);
-  if (auto account = db::bound_cookie(c, account_id)) return account->up366_cookie;
+  std::vector<int64_t> uids;
+  for (const auto& binding : db::bound_up366_uids(c, account_id)) uids.push_back(binding.up366_uid);
+  return uids;
+}
+
+std::optional<std::string> Database::bound_cookie(int64_t account_id, int64_t uid) {
+  pg::conn c(pool_);
+  if (auto binding = db::bound_cookie(c, {.account_id = account_id, .up366_uid = uid}))
+    return binding->up366_cookie;
   return std::nullopt;
 }
 
-bool Database::bind_account(int64_t account_id, int64_t uid, const std::string& encrypted_cookie) {
+bool Database::upsert_up366_binding(int64_t account_id, int64_t uid, const std::string& encrypted_cookie) {
   pg::conn c(pool_);
-  try {
-    return db::bind_account(c, {.up366_uid = uid, .up366_cookie = encrypted_cookie, .id = account_id}).has_value();
-  } catch (const pg::error& e) {
-    if (e.sqlstate == "23505") return false;
-    throw;
-  }
+  return db::upsert_up366_binding(c, {.up366_uid = uid, .account_id = account_id,
+                                    .up366_cookie = encrypted_cookie}).has_value();
 }
 
 std::optional<int64_t> Database::cached_report_id(int64_t account_id, const std::string& cache_key) {

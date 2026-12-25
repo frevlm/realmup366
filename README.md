@@ -8,7 +8,7 @@
 - **按需拉取**：后端通过 libcurl 查询已完成作业和拉取所选作业详情，部署流程关闭旧的小时级采集定时器
 
 ## `frevlm/libpg` 特性
-- **`pg::migrate`**：启动时自动执行迁移（含 `0006_accounts.sql`），通过 advisory lock 与 SHA-256 校验记账于 `libpg.migrations`
+- **`pg::migrate`**：启动时自动执行迁移（含 `0008_up366_bindings.sql`），通过 advisory lock 与 SHA-256 校验记账于 `libpg.migrations`
 - **`pg_tablegen`**：CI 针对真实 PostgreSQL 18 生成强类型 `db_tables.hpp` / `db_queries.hpp`，配合零手写 SQL 护栏校验 `backend/src/db.cpp`
 - **`pg::pool` + `pool::transact`**：连接池与事务重试，连接池状态通过 `/api/health` 与 `/api/overview` 暴露
 - **`pg::insert_all`**：导入报告时通过二进制 `COPY` 批量写入题目
@@ -38,17 +38,24 @@ deploy/
   release.yml       # 代码生成、构建、冒烟测试、打包与二进制发布
 ```
 
+## 登录与绑定
+
+注册或登录本站账号后，用天学网学生账号、密码和官方滑块验证绑定。可以添加多个账号，在作业中心选择当前天学网账号。每个天学网 UID 只能归属一个本站账号，会话过期后可单独更新。已有的请求 Cookie 也可用于绑定。
+
+升级时会迁移已有本站账号的绑定并撤销已绑定账号的旧会话，用户需要重新登录本站。曾在预览中仅使用天学网登录的用户，需要注册本站账号后重新绑定。
+
 ## API 概览
 - `POST /api/account/register, POST /api/account/login` — 用 username 和 password 注册或登录
-- `GET  /api/account` — 查看当前用户与天学网绑定状态
-- `POST /api/account/up366` — 核验并绑定天学网 Cookie，或更新同一 UID 的会话
+- `POST /api/account/up366/bind` — 登录本站后，用天学网账号、密码和滑块验证 token 添加绑定。有 `up366Uid` 查询参数时只更新对应绑定。
+- `GET  /api/account` — 返回当前用户名与已绑定的 `up366Uids`
+- `POST /api/account/up366` — 登录本站后，用天学网 Cookie 添加绑定或按 `up366Uid` 更新会话
 - `POST /api/account/logout` — 注销本站会话
 - `GET  /api/health` — 运行状态，认证后返回连接池与 writeback 指标
 - `GET  /api/overview` — 仪表盘聚合数据（统计、题型分布、同步历史、产出文件列表）
 - `GET  /api/reports?q=&limit=&offset=` — 已保存作业列表
-- `GET  /api/up366/courses` — 天学网课程列表
-- `GET  /api/up366/assignments?courseId=&limit=&offset=` — 选中课程的已完成作业摘要
-- `POST /api/up366/assignments/import?courseId=&studyTaskId=` — 打开一份作业，按需拉取或复用有效缓存，并返回报告 ID
+- `GET  /api/up366/courses?up366Uid=` — 指定天学网账号的课程列表
+- `GET  /api/up366/assignments?up366Uid=&courseId=&limit=&offset=` — 选中课程的已完成作业摘要
+- `POST /api/up366/assignments/import?up366Uid=&courseId=&studyTaskId=` — 按账号拉取作业或复用该账号的缓存，返回报告 ID
 - `POST /api/reports` — 入库/更新结构化报告 JSON（按 `sourceKey` 去重）
 - `POST /api/reports/import-html` — 导入报告页 HTML，由后端解析入库
 - `GET  /api/reports/:id` — 获取完整报告详情
@@ -79,17 +86,17 @@ GitHub Secrets：`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`，以及可选
 ## 按需拉取作业
 
 1. 在本站注册并登录。用户名采用 3–32 位字母、数字或下划线，密码采用 12–128 字节。
-2. 在 [天学网学生端](https://student.up366.cn/) 登录自己的账号。打开浏览器开发者工具的「网络」面板并刷新，找到发往 `user-api.up366.cn` 的 `currentuser` 请求。
-3. 在本站的绑定表单中粘贴该请求标头中的 Cookie 值。后端向天学网核验 UID，每个 UID 可绑定一个本站账号。天学网会话过期后，使用「更新天学网会话」提交同一 UID 的新 Cookie。
+2. 在绑定表单输入天学网学生账号或手机号和密码，完成滑块验证。绑定表单也可以接收 [天学网学生端](https://student.up366.cn/) `currentuser` 请求的 Cookie。
+3. 绑定多个学生账号后，在作业中心选择要查看的账号。会话过期时，更新对应账号的天学网会话。
 
-绑定后首页显示该账号的课程和已完成作业，每页 20 份。点击「查看作业」才会读取试卷详情，可查看错题并导出当前作业。缓存按本站账号区分，有效期为 7 天。重复查看会复用有效缓存。
+首页显示所选学生账号的课程和已完成作业，每页 20 份。点击「查看作业」才会读取试卷详情，可查看错题并导出当前作业。缓存按本站账号和天学网 UID 隔离，有效期为 7 天。
 
 ## 鉴权与上线
 
-本站会话使用 `Secure`、`HttpOnly` Cookie，7 天后过期。登录、绑定、注销及按需导入的 POST 接口需要请求头 `X-UP366-Request: 1`。天学网 Cookie 加密保存在数据库中。
+本站会话使用 `Secure`、`HttpOnly` Cookie，7 天后过期。登录、绑定、注销及按需导入的 POST 接口需要请求头 `X-UP366-Request: 1`。天学网密码只用于本次登录请求，天学网签发的 Cookie 加密保存在数据库中。
 
 旧版手动导入、管理和批量导出接口继续使用 `X-API-Key` 或 `Authorization: Bearer <key>`。旧报告由这些接口管理。普通登录用户可查看和导出自己按需拉取的单份报告。`/api/health` 可匿名探活，详细统计需要管理密钥。
 
-服务端需要 PostgreSQL、libcurl 和 libsodium。Ubuntu 24.04 的运行包为 `libcurl4t64` 和 `libsodium23`。部署时继续从 `/opt/up366/env` 读取 `UP366_PG_DSN` 和 `UP366_API_KEY`。GitHub Actions 首次部署会生成 `/opt/up366/account.env`，并以 `0600` 权限保存 32 字节加密密钥。手动部署时使用 `openssl rand -hex 32` 生成 `UP366_COOKIE_KEY` 并保存到该文件。升级和恢复数据库时使用同一把密钥。
+服务端需要 PostgreSQL、libcurl、libsodium 和 OpenSSL。Ubuntu 24.04 的运行包为 `libcurl4t64`、`libsodium23` 和 `libssl3t64`。部署时继续从 `/opt/up366/env` 读取 `UP366_PG_DSN` 和 `UP366_API_KEY`。GitHub Actions 首次部署会生成 `/opt/up366/account.env`，并以 `0600` 权限保存 32 字节加密密钥。手动部署时使用 `openssl rand -hex 32` 生成 `UP366_COOKIE_KEY` 并保存到该文件。升级和恢复数据库时使用同一把密钥。
 
 部署新版本后，先验证本站的注册、登录、绑定和报告隔离，再移除 `up366.revlm.com` 对应的 Cloudflare Access 应用。Cloudflare DNS 代理和 HTTPS 继续提供服务。旧采集定时器由部署流程关闭，按需拉取使用各用户绑定的会话。

@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <pg/pg.hpp>
 #include <pg/writeback.hpp>
@@ -29,7 +30,6 @@ struct HealthStats {
 struct Account {
   int64_t id;
   std::string username;
-  std::optional<int64_t> up366_uid;
 };
 
 struct AccountCredentials {
@@ -58,8 +58,9 @@ public:
   std::optional<Account> session_account(const std::string& token_hash);
   void delete_session(const std::string& token_hash);
   void delete_expired_sessions();
-  std::optional<std::string> bound_cookie(int64_t account_id);
-  bool bind_account(int64_t account_id, int64_t uid, const std::string& encrypted_cookie);
+  std::vector<int64_t> bound_up366_uids(int64_t account_id);
+  std::optional<std::string> bound_cookie(int64_t account_id, int64_t uid);
+  bool upsert_up366_binding(int64_t account_id, int64_t uid, const std::string& encrypted_cookie);
 
   json list_reports(const std::string& query, int limit, int offset);
   std::optional<int64_t> cached_report_id(int64_t account_id, const std::string& cache_key);

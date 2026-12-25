@@ -37,7 +37,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cmake libpq-dev postgresql-client libcurl4-openssl-dev libsodium-dev pkg-config curl
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cmake libpq-dev postgresql-client libcurl4-openssl-dev libssl-dev libsodium-dev pkg-config curl
 
       - name: Build and test C++20 collector
         run: |
@@ -53,7 +53,7 @@ jobs:
           cmake --build /tmp/libpg-build --target pg_tablegen -j "$(nproc)"
 
           mkdir -p backend/src/generated
-          cat backend/db/schema.sql backend/db/0002_system_stats.sql backend/db/0003_sync_progress.sql backend/db/0004_hardening.sql backend/db/0005_assignment_cache.sql backend/db/0006_accounts.sql > /tmp/full_schema.sql
+          cat backend/db/schema.sql backend/db/0002_system_stats.sql backend/db/0003_sync_progress.sql backend/db/0004_hardening.sql backend/db/0005_assignment_cache.sql backend/db/0006_accounts.sql backend/db/0007_up366_login.sql backend/db/0008_up366_bindings.sql > /tmp/full_schema.sql
           /tmp/libpg-build/pg_tablegen "$CI_PG_DSN" /tmp/full_schema.sql backend/src/generated/db_tables.hpp \
             --namespace db \
             --queries backend/db/queries.sql \
@@ -125,27 +125,41 @@ jobs:
           test "$(status -c "$bob" "${write[@]}" -d "$bob_json" "$base/account/register")" = 201
           test "$(status "${write[@]}" -d "$alice_json" "$base/account/register")" = 409
           test "$(status "${write[@]}" -d '{"username":"ci_alice","password":"incorrect-password"}' "$base/account/login")" = 401
-          curl -fsS -b "$alice" "$base/account" | grep -q '"up366Uid":null'
+          curl -fsS -b "$alice" "$base/account" | grep -Fq '"up366Uids":[]'
           test "$(status -b "$alice" "$base/up366/courses")" = 409
           test "$(status -H "X-API-Key: $UP366_API_KEY" "$base/up366/courses")" = 401
           test "$(status -b "$alice" "${write[@]}" -d '{"cookie":"bad"}' "$base/account/up366")" = 400
+          test "$(status "${write[@]}" -d "$alice_json" "$base/account/up366/login")" = 404
+          test "$(status -X POST -d '{}' "$base/account/up366/bind")" = 403
+          test "$(status "${write[@]}" -d '{}' "$base/account/up366/bind")" = 401
+          test "$(status -b "$alice" "${write[@]}" -d "$alice_json" "$base/account/up366/bind")" = 400
 
           # Seed already-bound accounts and cached reports without calling live UP366.
           psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 <<'SQL'
-          UPDATE app_accounts SET up366_uid = id, up366_cookie = 'fixture'
-          WHERE username IN ('ci_alice', 'ci_bob');
+          INSERT INTO up366_bindings (up366_uid, account_id, up366_cookie)
+          SELECT fixture.uid, a.id, 'fixture'
+          FROM (VALUES ('ci_alice', 601), ('ci_alice', 602), ('ci_bob', 603)) fixture(username, uid)
+          JOIN app_accounts a USING (username);
           INSERT INTO reports (source_key, title, account_id, cache_expires_at)
-          SELECT 'up366-cache:account:' || id || ':1:ci-task', username, id, now() + interval '168 hours'
-          FROM app_accounts WHERE username IN ('ci_alice', 'ci_bob');
+          SELECT 'up366-cache:binding:' || a.id || ':' || b.up366_uid || ':1:ci-task',
+                 a.username || '_' || b.up366_uid, a.id, now() + interval '168 hours'
+          FROM up366_bindings b JOIN app_accounts a ON a.id = b.account_id
+          WHERE a.username IN ('ci_alice', 'ci_bob');
           SQL
-          ALICE_ID=$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c "SELECT id FROM reports WHERE title = 'ci_alice'")
-          BOB_ID=$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c "SELECT id FROM reports WHERE title = 'ci_bob'")
+          ALICE_ID=$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c "SELECT id FROM reports WHERE title = 'ci_alice_601'")
+          ALICE_SECOND_ID=$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c "SELECT id FROM reports WHERE title = 'ci_alice_602'")
+          BOB_ID=$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c "SELECT id FROM reports WHERE title = 'ci_bob_603'")
+          curl -fsS -b "$alice" "$base/account" | grep -Fq '"up366Uids":["601","602"]'
+          test "$(status -b "$alice" "$base/up366/courses?up366Uid=603")" = 404
           task="$base/up366/assignments/import?courseId=1&studyTaskId=ci-task"
-          test "$(status -X POST -b "$alice" "$task")" = 403
-          curl -fsS -b "$alice" "${write[@]}" -X POST "$task" | grep -Fx "{\"id\":$ALICE_ID}"
+          test "$(status -X POST -b "$alice" "$task&up366Uid=601")" = 403
+          test "$(status -b "$alice" "${write[@]}" -X POST "$task")" = 400
+          test "$(status -b "$alice" "${write[@]}" -X POST "$task&up366Uid=603")" = 404
+          curl -fsS -b "$alice" "${write[@]}" -X POST "$task&up366Uid=601" | grep -Fx "{\"id\":$ALICE_ID}"
+          curl -fsS -b "$alice" "${write[@]}" -X POST "$task&up366Uid=602" | grep -Fx "{\"id\":$ALICE_SECOND_ID}"
           curl -fsS -b "$bob" "${write[@]}" -X POST "$task" | grep -Fx "{\"id\":$BOB_ID}"
-          curl -fsS -b "$alice" "$base/reports/$ALICE_ID" | grep -q '"title":"ci_alice"'
-          curl -fsS -b "$bob" "$base/reports/$BOB_ID/export?format=json" | grep -q '"title": "ci_bob"'
+          curl -fsS -b "$alice" "$base/reports/$ALICE_ID" | grep -q '"title":"ci_alice_601"'
+          curl -fsS -b "$bob" "$base/reports/$BOB_ID/export?format=json" | grep -q '"title": "ci_bob_603"'
           test "$(status -b "$bob" "$base/reports/$ALICE_ID")" = 404
           test "$(status -b "$alice" "$base/reports/$BOB_ID/export")" = 404
           test "$(status -b "$alice" "$base/reports")" = 401
@@ -153,7 +167,7 @@ jobs:
           test "$(status -b "$alice" -X POST "$base/admin/flush")" = 401
           test "$(status -H "X-API-Key: $UP366_API_KEY" "$base/reports/$ALICE_ID")" = 404
           test "$(status -H "X-API-Key: $UP366_API_KEY" -X DELETE "$base/reports/$ALICE_ID")" = 404
-          psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c "UPDATE reports SET cache_expires_at = now() WHERE title = 'ci_alice'"
+          psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c "UPDATE reports SET cache_expires_at = now() WHERE title = 'ci_alice_601'"
           test "$(status -b "$alice" "$base/reports/$ALICE_ID")" = 404
 
           cp "$alice" /tmp/up366-ci-old.cookies
