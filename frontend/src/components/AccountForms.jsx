@@ -138,7 +138,7 @@ export function AccountForm({ onLogin }) {
   );
 }
 
-export function BindForm({ uid, onCancel, onBound, onAlternative }) {
+export function BindForm({ uid, onCancel, onSuccess, onAlternative }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
 
@@ -150,7 +150,7 @@ export function BindForm({ uid, onCancel, onBound, onAlternative }) {
     setPending(true);
     setError('');
     try {
-      onBound(await api.bindUp366(cookie, uid));
+      onSuccess(await api.bindUp366(cookie, uid));
     } catch (failure) {
       setError(failure.message);
     } finally {

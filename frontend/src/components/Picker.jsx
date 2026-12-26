@@ -17,6 +17,8 @@ export function Picker({ label, items, value, onChange, disabled }) {
 
     function step(now, jump) {
       const item = box.current.querySelector('[aria-pressed="true"]');
+      drop.current.hidden = !item;
+      if (!item) return;
       const goal = [item.offsetLeft, item.offsetTop];
       const dt = Math.min(0.033, (now - last) / 1000);
       let moving = false;
@@ -45,7 +47,7 @@ export function Picker({ label, items, value, onChange, disabled }) {
       cancelAnimationFrame(frame);
       last = performance.now();
       step(last, jump || still.matches);
-      flowTo(drop.current);
+      if (!drop.current.hidden) flowTo(drop.current);
     };
     const resize = new ResizeObserver(() => move.current(true));
     resize.observe(box.current);

@@ -5,6 +5,8 @@ import { Picker } from './components/Picker.jsx';
 import { flowTo, mountWater } from './water.js';
 
 const PAGE_SIZE = 20;
+const HOME = 'home';
+const ADMIN = 'admin';
 
 function useRequest(load) {
   const [result, setResult] = useState(null);
@@ -29,28 +31,27 @@ function Failure({ message, onRetry }) {
   );
 }
 
-function AssignmentPage({ result, offset, setOffset, retry, empty, busy, renderItem }) {
-  if (!result) return <p className="list-message" role="status">正在加载作业…</p>;
-  if (result.error) return <Failure message={result.error} onRetry={retry} />;
-
-  const { items, total } = result.data;
+function Page({ title, meta, tools, hidden, children }) {
   return (
-    <>
-      {items.length ? <ul className="assignment-list">{items.map(renderItem)}</ul> : (
-        <p className="list-message">{total && offset ? '这一页没有作业' : empty}</p>
-      )}
-      {(total > 0 || offset > 0) && (
-        <footer className="assignment-pagination">
-          <span>共 {total} 份作业 · 第 {Math.floor(offset / PAGE_SIZE) + 1} 页</span>
-          <div className="button-row">
-            <button className="btn" disabled={busy || offset === 0}
-              onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}>上一页</button>
-            <button className="btn" disabled={busy || offset + PAGE_SIZE >= total}
-              onClick={() => setOffset(offset + PAGE_SIZE)}>下一页</button>
-          </div>
-        </footer>
-      )}
-    </>
+    <section className="page" hidden={hidden}>
+      {tools && <div className="lg-glass tools">{tools}</div>}
+      <div className="scroll">
+        <h1>{title}</h1>
+        {meta && <p className="page-meta">{meta}</p>}
+        {children}
+      </div>
+    </section>
+  );
+}
+
+function Pager({ offset, size, more, disabled, onChange }) {
+  return (
+    <div className="pager">
+      <span>第 {Math.floor(offset / size) + 1} 页</span>
+      <button className="ghost" disabled={disabled || offset === 0}
+        onClick={() => onChange(Math.max(0, offset - size))}>上一页</button>
+      <button className="ghost" disabled={disabled || !more} onClick={() => onChange(offset + size)}>下一页</button>
+    </div>
   );
 }
 
@@ -65,26 +66,20 @@ function scoreLabel({ score, fullScore }) {
   return fullScore == null ? `${score} 分` : `${score} / ${fullScore} 分`;
 }
 
-function UpstreamAssignments({ uid, onOpen, hidden, children }) {
-  const [courseId, setCourseId] = useState('');
+function CourseAssignments({ uid, course, onOpen, hidden }) {
   const [offset, setOffset] = useState(0);
-  const [courseAttempt, setCourseAttempt] = useState(0);
   const [pageAttempt, setPageAttempt] = useState(0);
   const [pending, setPending] = useState(null);
   const [failure, setFailure] = useState(null);
   const openRequest = useRef(null);
   useEffect(() => () => openRequest.current?.abort(), []);
-  const retryCourses = () => setCourseAttempt((value) => value + 1);
   const retryPage = () => setPageAttempt((value) => value + 1);
-  const loadCourses = useCallback((signal) => api.listCourses(uid, signal), [uid, courseAttempt]);
-  const courses = useRequest(loadCourses);
-  const choices = courses?.data?.items ?? [];
-  const selectedCourse = courseId || choices[0]?.id;
   const loadPage = useCallback(
-    (signal) => api.listAssignments({ up366Uid: uid, courseId: selectedCourse, limit: PAGE_SIZE, offset }, signal),
-    [uid, selectedCourse, offset, pageAttempt],
+    (signal) => api.listAssignments({ up366Uid: uid, courseId: course.id, limit: PAGE_SIZE, offset }, signal),
+    [uid, course.id, offset, pageAttempt],
   );
-  const page = useRequest(selectedCourse ? loadPage : null);
+  const page = useRequest(loadPage);
+  const { items = [], total } = page?.data ?? {};
 
   async function open(taskId) {
     const controller = new AbortController();
@@ -92,7 +87,7 @@ function UpstreamAssignments({ uid, onOpen, hidden, children }) {
     setPending(taskId);
     setFailure(null);
     try {
-      const { id } = await api.openAssignment(uid, selectedCourse, taskId, controller.signal);
+      const { id } = await api.openAssignment(uid, course.id, taskId, controller.signal);
       if (!controller.signal.aborted) onOpen(id);
     } catch (error) {
       if (!controller.signal.aborted) setFailure({ taskId, message: error.message });
@@ -105,48 +100,35 @@ function UpstreamAssignments({ uid, onOpen, hidden, children }) {
   }
 
   return (
-    <div className="workspace" hidden={hidden}>
-      <aside className="lg-glass side">
-        {children}
-        {choices.length > 0 && (
-          <section aria-labelledby="course-title">
-            <header className="side-title">
-              <h2 id="course-title">课程</h2>
-              <button className="ghost" disabled={pending !== null} onClick={retryPage}>刷新</button>
-            </header>
-            <Picker label="课程" items={choices} value={selectedCourse} disabled={pending !== null}
-              onChange={(id) => { setCourseId(id); setOffset(0); setFailure(null); }} />
-          </section>
-        )}
-      </aside>
-      <section className="main" aria-label="天学网作业">
-        {!courses && <p className="list-message" role="status">正在加载课程…</p>}
-        {courses?.error && <Failure message={courses.error} onRetry={retryCourses} />}
-        {courses?.data && choices.length === 0 && <p className="list-message">天学网暂无可用课程</p>}
-        {choices.length > 0 && (
-          <>
-            <h1>{choices.find((course) => course.id === selectedCourse)?.name}</h1>
-            <div className="sheet">
-              <AssignmentPage result={page} offset={offset} setOffset={setOffset} retry={retryPage}
-                empty="这门课程暂无已完成作业" busy={pending !== null} renderItem={(task) => {
-                  const timestamp = task.studyDate > 0 && task.studyDate < 1e12 ? task.studyDate * 1000 : task.studyDate;
-                  return (
-                    <li key={task.id}>
-                      <button className="assignment-row" disabled={pending !== null} onClick={() => open(task.id)}>
-                        <strong>{task.title}</strong>
-                        <span className="assignment-meta">{dateLabel(timestamp)}</span>
-                        <span className="assignment-open">{pending === task.id ? '正在打开…' : '查看作业'}</span>
-                      </button>
-                      {failure?.taskId === task.id && <p className="assignment-error" role="alert">{failure.message}</p>}
-                    </li>
-                  );
-                }}
-              />
-            </div>
-          </>
-        )}
-      </section>
-    </div>
+    <Page title={course.name} meta={page?.data ? `共 ${total} 份作业` : '\u00a0'} hidden={hidden} tools={(
+      <>
+        <Pager offset={offset} size={PAGE_SIZE} more={offset + PAGE_SIZE < total}
+          disabled={!page?.data || pending !== null} onChange={setOffset} />
+        <button className="ghost" disabled={pending !== null} onClick={retryPage}>刷新</button>
+      </>
+    )}>
+      {!page && <p className="list-message" role="status">正在加载作业…</p>}
+      {page?.error && <Failure message={page.error} onRetry={retryPage} />}
+      {page?.data && !items.length && (
+        <p className="list-message">{total && offset ? '这一页没有作业' : '这门课程暂无已完成作业'}</p>
+      )}
+      {items.length > 0 && (
+        <ul className="sheet rows">
+          {items.map((task) => {
+            const timestamp = task.studyDate > 0 && task.studyDate < 1e12 ? task.studyDate * 1000 : task.studyDate;
+            return (
+              <li key={task.id}>
+                <button className="assignment-row" disabled={pending !== null} onClick={() => open(task.id)}>
+                  <strong>{task.title}</strong>
+                  <span>{pending === task.id ? '正在打开…' : dateLabel(timestamp)}</span>
+                </button>
+                {failure?.taskId === task.id && <p className="assignment-error" role="alert">{failure.message}</p>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Page>
   );
 }
 
@@ -178,19 +160,6 @@ function QuestionMedia({ media }) {
   );
 }
 
-function Score({ report }) {
-  const { score, fullScore, questionCount, wrongCount } = report;
-  return (
-    <div className="score">
-      {score != null && <p className="score-figure"><b>{score}</b>{fullScore == null ? ' 分' : ` / ${fullScore} 分`}</p>}
-      {score != null && fullScore > 0 && (
-        <div className="score-bar" aria-hidden="true"><span className="lg-liquid" style={{ width: `${score / fullScore * 100}%` }} /></div>
-      )}
-      <p>{questionCount} 题 · {wrongCount} 道错题</p>
-    </div>
-  );
-}
-
 function AssignmentDetail({ id, onBack }) {
   const [attempt, setAttempt] = useState(0);
   const [onlyWrong, setOnlyWrong] = useState(false);
@@ -213,17 +182,17 @@ function AssignmentDetail({ id, onBack }) {
   }
 
   return (
-    <div className="workspace">
-      <aside className="lg-glass side">
-        <button className="ghost back" onClick={onBack}>← 返回作业列表</button>
-        {report && (
-          <>
-            <Score report={report} />
-            <Picker label="筛选作业题目" value={onlyWrong} onChange={setOnlyWrong}
-              items={[{ id: false, name: '全部题目' }, { id: true, name: '仅错题' }]} />
-            <section className="export" aria-labelledby="export-title">
-              <h2 id="export-title">导出当前作业</h2>
-              <div className="exports">
+    <Page title={report?.title ?? '作业详情'}
+      meta={report && [scoreLabel(report), `${report.questionCount} 题`, `${report.wrongCount} 道错题`, report.tags].filter(Boolean).join(' · ')}
+      tools={(
+        <>
+          <button className="ghost" aria-label="返回作业列表" onClick={onBack}>←</button>
+          {report && (
+            <>
+              <Picker label="筛选作业题目" value={onlyWrong} onChange={setOnlyWrong}
+                items={[{ id: false, name: '全部题目' }, { id: true, name: '仅错题' }]} />
+              <div className="exports" role="group" aria-label="导出当前作业">
+                <span>导出</span>
                 {['md', 'html', 'json', 'tsv'].map((format) => (
                   <a className="ghost" key={format} href={api.reportExportUrl(id, format, onlyWrong)} onClick={handleDownload}
                     aria-label={`导出 ${format.toUpperCase()}`}>
@@ -231,57 +200,47 @@ function AssignmentDetail({ id, onBack }) {
                   </a>
                 ))}
               </div>
-              {downloadError && <p className="assignment-error" role="alert">{downloadError}</p>}
-            </section>
-          </>
-        )}
-      </aside>
-      <section className="main" aria-label="作业详情">
-        {!result && <p className="list-message" role="status">正在读取作业…</p>}
-        {result?.error && <Failure message={result.error} onRetry={() => setAttempt((value) => value + 1)} />}
-        {report && (
-          <>
-            <header>
-              <h1>{report.title}</h1>
-              {report.tags && <p>{report.tags}</p>}
-            </header>
-            {!sections.length && <p className="list-message">{onlyWrong ? '这份作业没有错题' : '这份作业暂无题目'}</p>}
-            {sections.map((section, index) => (
-              <section className="sheet question-section" key={index}>
-                <h2>{section.title || '题目'}</h2>
-                {section.questions.map((question) => (
-                  <article className="question-item" key={question.id}>
-                    <h3>
-                      {[question.number, question.kindLabel || question.type, scoreLabel(question)].filter(Boolean).join(' · ')}
-                      {question.isWrong && <span className="q-badge wrong">错题</span>}
-                    </h3>
-                    {question.stem && <p className="question-text">{question.stem}</p>}
-                    <QuestionMedia media={question.media} />
-                    {question.options.length > 0 && (
-                      <ul className="question-options">{question.options.map((option, optionIndex) => (
-                        <li key={optionIndex}>
-                          {typeof option === 'string' ? option : <>{option?.label && <b>{option.label}</b>}{option?.content}</>}
-                        </li>
-                      ))}</ul>
-                    )}
-                    {(question.answer || question.analysis || question.transcript) && (
-                      <details>
-                        <summary>查看答案与解析</summary>
-                        <div className="answer">
-                          {question.answer && <p className="question-text"><strong>答案</strong>{'\n'}{question.answer}</p>}
-                          {question.analysis && <p className="question-text"><strong>解析</strong>{'\n'}{question.analysis}</p>}
-                          {question.transcript && <p className="question-text"><strong>听力原文</strong>{'\n'}{question.transcript}</p>}
-                        </div>
-                      </details>
-                    )}
-                  </article>
-                ))}
-              </section>
-            ))}
-          </>
-        )}
-      </section>
-    </div>
+            </>
+          )}
+          {downloadError && <p className="assignment-error" role="alert">{downloadError}</p>}
+        </>
+      )}>
+      {!result && <p className="list-message" role="status">正在读取作业…</p>}
+      {result?.error && <Failure message={result.error} onRetry={() => setAttempt((value) => value + 1)} />}
+      {report && !sections.length && <p className="list-message">{onlyWrong ? '这份作业没有错题' : '这份作业暂无题目'}</p>}
+      {sections.map((section, index) => (
+        <section className="sheet question-section" key={index}>
+          <h2>{section.title || '题目'}</h2>
+          {section.questions.map((question) => (
+            <article className="question-item" key={question.id}>
+              <h3>
+                {[question.number, question.kindLabel || question.type, scoreLabel(question)].filter(Boolean).join(' · ')}
+                {question.isWrong && <span className="q-badge wrong">错题</span>}
+              </h3>
+              {question.stem && <p className="question-text">{question.stem}</p>}
+              <QuestionMedia media={question.media} />
+              {question.options.length > 0 && (
+                <ul className="question-options">{question.options.map((option, optionIndex) => (
+                  <li key={optionIndex}>
+                    {typeof option === 'string' ? option : <>{option?.label && <b>{option.label}</b>}{option?.content}</>}
+                  </li>
+                ))}</ul>
+              )}
+              {(question.answer || question.analysis || question.transcript) && (
+                <details>
+                  <summary>查看答案与解析</summary>
+                  <div className="answer">
+                    {question.answer && <p className="question-text"><strong>答案</strong>{'\n'}{question.answer}</p>}
+                    {question.analysis && <p className="question-text"><strong>解析</strong>{'\n'}{question.analysis}</p>}
+                    {question.transcript && <p className="question-text"><strong>听力原文</strong>{'\n'}{question.transcript}</p>}
+                  </div>
+                </details>
+              )}
+            </article>
+          ))}
+        </section>
+      ))}
+    </Page>
   );
 }
 
@@ -320,140 +279,91 @@ function UserAdmin({ currentId }) {
 
   const page = result?.data;
   return (
-    <div className="workspace">
-      <aside className="lg-glass side">
-        <h2 id="user-admin-title">用户管理</h2>
+    <Page title="用户管理" tools={(
+      <>
         <form className="search" onSubmit={submit} role="search">
           <input className="field-input" type="search" maxLength={32} aria-label="用户名" placeholder="用户名"
             value={search} onChange={(event) => setSearch(event.target.value)} disabled={pending} />
           <button className="lg-liquid btn-liquid" disabled={pending}>搜索</button>
         </form>
+        <Pager offset={offset} size={page?.limit ?? PAGE_SIZE} more={page?.hasMore}
+          disabled={!page || pending} onChange={setOffset} />
         {message && <p className={message.error ? 'assignment-error' : undefined}
           role={message.error ? 'alert' : 'status'}>{message.text}</p>}
-      </aside>
-      <section className="main" aria-labelledby="user-admin-title">
-        {!result && <p className="list-message" role="status">正在加载用户…</p>}
-        {result?.error && <Failure message={result.error} onRetry={() => setRevision((value) => value + 1)} />}
-        {page && (
-          <div className="sheet">
-            {page.items.length === 0 && <p className="list-message">当前页没有匹配的用户</p>}
-            {page.items.length > 0 && (
-              <ul className="assignment-list">
-                {page.items.map((user) => (
-                  <li className="user-row" key={user.id}>
-                    <div>
-                      <strong>{user.username}</strong>{user.id === currentId && <span>（当前账号）</span>}
-                      <div className="assignment-meta">
-                        {user.isAdmin ? '管理员' : '普通用户'} · {user.disabled ? '已停用' : '已启用'}
-                        {' · '}{user.bindingCount} 个天学网绑定
-                      </div>
-                    </div>
-                    {user.id !== currentId && (
-                      <div className="button-row">
-                        {!user.disabled && (
-                          <button className="btn" disabled={pending}
-                            onClick={() => act(user, user.isAdmin ? 'revoke-admin' : 'grant-admin',
-                              user.isAdmin ? '撤销管理员' : '设为管理员', '该账号需要重新登录。')}>
-                            {user.isAdmin ? '撤销管理员' : '设为管理员'}
-                          </button>
-                        )}
-                        {!user.isAdmin && (
-                          <button className={`btn${user.disabled ? '' : ' btn-danger'}`} disabled={pending}
-                            onClick={() => act(user, user.disabled ? 'enable' : 'disable',
-                              user.disabled ? '启用账号' : '停用账号', user.disabled ? '' : '该账号的现有会话将失效。')}>
-                            {user.disabled ? '启用账号' : '停用账号'}
-                          </button>
-                        )}
-                        {!user.disabled && (
-                          <button className="btn" disabled={pending}
-                            onClick={() => act(user, 'revoke-sessions', '撤销所有会话', '该账号需要重新登录。')}>
-                            撤销所有会话
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-            {(offset > 0 || page.hasMore) && (
-              <footer className="assignment-pagination">
-                <span>第 {Math.floor(offset / page.limit) + 1} 页</span>
-                <div className="button-row">
-                  <button className="btn" disabled={pending || offset === 0}
-                    onClick={() => setOffset(Math.max(0, offset - page.limit))}>上一页</button>
-                  <button className="btn" disabled={pending || !page.hasMore}
-                    onClick={() => setOffset(offset + page.limit)}>下一页</button>
+      </>
+    )}>
+      {!result && <p className="list-message" role="status">正在加载用户…</p>}
+      {result?.error && <Failure message={result.error} onRetry={() => setRevision((value) => value + 1)} />}
+      {page?.items.length === 0 && <p className="list-message">当前页没有匹配的用户</p>}
+      {page?.items.length > 0 && (
+        <ul className="sheet rows">
+          {page.items.map((user) => (
+            <li className="user-row" key={user.id}>
+              <div>
+                <strong>{user.username}</strong>{user.id === currentId && <span>（当前账号）</span>}
+                <div className="assignment-meta">
+                  {user.isAdmin ? '管理员' : '普通用户'} · {user.disabled ? '已停用' : '已启用'}
+                  {' · '}{user.bindingCount} 个天学网绑定
                 </div>
-              </footer>
-            )}
-          </div>
-        )}
-      </section>
-    </div>
-  );
-}
-
-function AssignmentsWorkspace({ account, onAccount }) {
-  const [selectedUid, setSelectedUid] = useState(null);
-  const [reportId, setReportId] = useState(null);
-  const [binding, setBinding] = useState(null);
-  const [manualBinding, setManualBinding] = useState(false);
-  const uid = selectedUid ?? account.up366Uids[0];
-
-  function closeBinding() {
-    setManualBinding(false);
-    setBinding(null);
-  }
-
-  function finishBinding(profile) {
-    setSelectedUid(profile.boundUp366Uid);
-    setReportId(null);
-    onAccount(profile);
-    closeBinding();
-  }
-
-  if (binding) {
-    return manualBinding
-      ? <BindForm uid={binding.uid} onCancel={closeBinding} onBound={finishBinding}
-          onAlternative={() => setManualBinding(false)} />
-      : <Up366Form uid={binding.uid} onSuccess={finishBinding} onCancel={closeBinding}
-          onAlternative={() => setManualBinding(true)} />;
-  }
-
-  if (!uid) {
-    return (
-      <section className="lg-glass account-card" aria-labelledby="up366-unbound-title">
-        <h2 id="up366-unbound-title">尚未绑定天学网账号</h2>
-        <p>绑定是可选的。需要查看天学网作业时，可以随时添加账号。</p>
-        <button className="lg-liquid btn-liquid" ref={flowTo} onClick={() => setBinding({})}>绑定天学网账号</button>
-      </section>
-    );
-  }
-
-  return (
-    <>
-      <UpstreamAssignments key={uid} uid={uid} onOpen={setReportId} hidden={reportId !== null}>
-        <section className="binding">
-          <h2><label htmlFor="active-up366-account">天学网账号</label></h2>
-          <select id="active-up366-account" className="field-input" value={uid}
-            onChange={(event) => setSelectedUid(event.target.value)}>
-            {account.up366Uids.map((value) => <option key={value} value={value}>UID {value}</option>)}
-          </select>
-          <button className="ghost" onClick={() => setBinding({ uid })}>更新会话</button>
-          <button className="ghost" onClick={() => setBinding({})}>绑定其他账号</button>
-        </section>
-      </UpstreamAssignments>
-      {reportId !== null && <AssignmentDetail key={reportId} id={reportId} onBack={() => setReportId(null)} />}
-    </>
+              </div>
+              {user.id !== currentId && (
+                <div className="button-row">
+                  {!user.disabled && (
+                    <button className="ghost" disabled={pending}
+                      onClick={() => act(user, user.isAdmin ? 'revoke-admin' : 'grant-admin',
+                        user.isAdmin ? '撤销管理员' : '设为管理员', '该账号需要重新登录。')}>
+                      {user.isAdmin ? '撤销管理员' : '设为管理员'}
+                    </button>
+                  )}
+                  {!user.isAdmin && (
+                    <button className={`ghost${user.disabled ? '' : ' danger'}`} disabled={pending}
+                      onClick={() => act(user, user.disabled ? 'enable' : 'disable',
+                        user.disabled ? '启用账号' : '停用账号', user.disabled ? '' : '该账号的现有会话将失效。')}>
+                      {user.disabled ? '启用账号' : '停用账号'}
+                    </button>
+                  )}
+                  {!user.disabled && (
+                    <button className="ghost" disabled={pending}
+                      onClick={() => act(user, 'revoke-sessions', '撤销所有会话', '该账号需要重新登录。')}>
+                      撤销所有会话
+                    </button>
+                  )}
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Page>
   );
 }
 
 function Workspace({ account, onAccount, onLogout }) {
-  const [admin, setAdmin] = useState(false);
+  const [selectedUid, setSelectedUid] = useState(null);
+  const [courseId, setCourseId] = useState(null);
+  const [courseAttempt, setCourseAttempt] = useState(0);
+  const [view, setView] = useState({}); // 默认是作业列表，也可以是 { reportId }、{ binding } 或 { admin }
   const [loggingOut, setLoggingOut] = useState(false);
   const [error, setError] = useState('');
-  const showAdmin = account.isAdmin && admin;
+  const uid = selectedUid ?? account.up366Uids[0];
+  const loadCourses = useCallback((signal) => api.listCourses(uid, signal), [uid, courseAttempt]);
+  const courses = useRequest(uid ? loadCourses : null);
+  const choices = courses?.data?.items ?? [];
+  const course = choices.find((item) => item.id === courseId) ?? choices[0];
+  const admin = account.isAdmin && view.admin;
+  const places = choices.length ? choices : [{ id: HOME, name: '作业中心' }];
+
+  function selectAccount(value) {
+    setSelectedUid(value);
+    setCourseId(null);
+    setView({});
+  }
+
+  function finishBinding(profile) {
+    selectAccount(profile.boundUp366Uid);
+    setCourseAttempt((value) => value + 1);
+    onAccount(profile);
+  }
 
   async function logout() {
     setLoggingOut(true);
@@ -467,24 +377,71 @@ function Workspace({ account, onAccount, onLogout }) {
     }
   }
 
+  function content() {
+    if (admin) return <UserAdmin currentId={account.id} />;
+    if (view.binding) {
+      const { uid: target, manual } = view.binding;
+      const Form = manual ? BindForm : Up366Form;
+      return <Form key={target} uid={target} onCancel={() => setView({})} onSuccess={finishBinding}
+        onAlternative={() => setView({ binding: { uid: target, manual: !manual } })} />;
+    }
+    if (!uid) {
+      return (
+        <section className="lg-glass account-card" aria-labelledby="up366-unbound-title">
+          <h2 id="up366-unbound-title">尚未绑定天学网账号</h2>
+          <p>绑定是可选的。需要查看天学网作业时，可以随时添加账号。</p>
+          <button className="lg-liquid btn-liquid" ref={flowTo} onClick={() => setView({ binding: {} })}>绑定天学网账号</button>
+        </section>
+      );
+    }
+    if (!course) {
+      return (
+        <Page title="作业中心">
+          {!courses && <p className="list-message" role="status">正在加载课程…</p>}
+          {courses?.error && <Failure message={courses.error} onRetry={() => setCourseAttempt((value) => value + 1)} />}
+          {courses?.data && <p className="list-message">天学网暂无可用课程</p>}
+        </Page>
+      );
+    }
+    return (
+      <>
+        <CourseAssignments key={`${uid}-${course.id}`} uid={uid} course={course} hidden={view.reportId != null}
+          onOpen={(reportId) => setView({ reportId })} />
+        {view.reportId != null && <AssignmentDetail key={view.reportId} id={view.reportId} onBack={() => setView({})} />}
+      </>
+    );
+  }
+
   return (
-    <>
-      <header className="lg-glass bar">
-        <span className="brand">UP366{!account.isAdmin && ' 作业中心'}</span>
-        {account.isAdmin && (
-          <Picker label="页面" value={showAdmin} onChange={setAdmin} disabled={loggingOut}
-            items={[{ id: false, name: '作业中心' }, { id: true, name: '管理后台' }]} />
+    <div className="workspace">
+      <aside className="lg-glass side">
+        <strong className="brand">UP366 作业中心</strong>
+        {uid && (
+          <div className="binding">
+            <label htmlFor="active-up366-account">天学网账号</label>
+            <button className="ghost" onClick={() => setView({ binding: { uid } })}>更新会话</button>
+            <select id="active-up366-account" className="field-input" value={uid} onChange={({ target }) => (
+              target.value ? selectAccount(target.value) : setView({ binding: {} })
+            )}>
+              {account.up366Uids.map((value) => <option key={value} value={value}>UID {value}</option>)}
+              <option value="">绑定其他账号…</option>
+            </select>
+          </div>
         )}
-        <div className="bar-account">
+        <Picker label="导航" value={admin ? ADMIN : view.binding ? null : course?.id ?? HOME}
+          items={account.isAdmin ? [...places, { id: ADMIN, name: '用户管理' }] : places}
+          onChange={(id) => {
+            if (id !== ADMIN) setCourseId(id);
+            setView({ admin: id === ADMIN });
+          }} />
+        <div className="user">
           <span>{account.username}</span>
           <button className="ghost" disabled={loggingOut} onClick={logout}>退出登录</button>
+          {error && <p className="assignment-error" role="alert">{error}</p>}
         </div>
-      </header>
-      {error && <p className="assignment-error" role="alert">{error}</p>}
-      {showAdmin
-        ? <UserAdmin currentId={account.id} />
-        : <AssignmentsWorkspace account={account} onAccount={onAccount} />}
-    </>
+      </aside>
+      {content()}
+    </div>
   );
 }
 
