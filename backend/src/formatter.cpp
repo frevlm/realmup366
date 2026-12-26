@@ -78,22 +78,6 @@ std::string esc_html(const std::string& s) {
   return o;
 }
 
-std::string tsv_cell(const std::string& s) {
-  std::string o; o.reserve(s.size() + 8);
-  for (char c : s) {
-    switch (c) {
-      case '&': o += "&amp;"; break;
-      case '<': o += "&lt;"; break;
-      case '>': o += "&gt;"; break;
-      case '\t': o.push_back(' '); break;
-      case '\r': break;
-      case '\n': o += "<br>"; break;
-      default: o.push_back(c); break;
-    }
-  }
-  return trim(o);
-}
-
 bool is_safe_url(const std::string& url) {
   if (url.empty()) return false;
   if (url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0) return true;
@@ -496,15 +480,172 @@ std::string extract_labeled_text(const std::string& ch, const char* label) {
   return "";
 }
 
-json filt_secs(const json& r, bool wrong_only) {
+json filt_secs(const json& r, const ExportOptions& o) {
   json out = json::array();
   for (const auto& s : r.value("sections", json::array())) {
     json qs = json::array();
     for (const auto& q : s.value("questions", json::array()))
-      if (!wrong_only || q.value("isWrong", false)) qs.push_back(q);
+      if ((!o.only_wrong || q.value("isWrong", false)) && (o.kind.empty() || jstr(q, "kind") == o.kind)) qs.push_back(q);
     if (!qs.empty()) out.push_back({{"title", jstr(s, "title")}, {"questions", std::move(qs)}});
   }
   return out;
+}
+
+size_t question_count(const json& secs) {
+  size_t n = 0;
+  for (const auto& s : secs) n += s["questions"].size();
+  return n;
+}
+
+std::string sanitize_filename(const std::string& raw) {
+  std::string o;
+  for (unsigned char c : raw) {
+    if (std::string("/\\:*?\"<>|\r\n").find(static_cast<char>(c)) != std::string::npos) o.push_back('_');
+    else if (c != ' ' && c != '\t') o.push_back(static_cast<char>(c));
+  }
+  if (o.size() > 120) {
+    size_t end = 120;
+    while (end > 0 && (uc(o[end]) & 0xC0) == 0x80) --end;  // not inside a UTF-8 character
+    o.resize(end);
+  }
+  return o.empty() ? "up366_report" : o;
+}
+
+std::string title_suffix(const ExportOptions& o) {
+  return (o.kind.empty() ? "" : "·" + kind_label_of(o.kind)) + (o.only_wrong ? "（仅错题）" : "") +
+         (o.include_my_answer ? "" : "（空白卷）");
+}
+
+// What follows a question's number in its heading.
+std::vector<std::string> badges(const json& q, const ExportOptions& o) {
+  std::vector<std::string> out{jstr(q, "type").empty() ? kind_label_of(jstr(q, "kind")) : jstr(q, "type")};
+  if (!o.include_meta) return out;
+  if (q.value("isWrong", false)) out.push_back("错题");
+  for (const char* k : {"fullScoreText", "scoreText"})
+    if (!jstr(q, k).empty()) out.push_back(jstr(q, k));
+  return out;
+}
+
+// The student's answer: the graded blanks, or the line the collector puts under the stem.
+std::string my_answer(const json& q) {
+  std::string out;
+  for (const auto& b : q.value("blanks", json::array())) {
+    const std::string st = jstr(b, "status");
+    out += (out.empty() ? "" : ", ") + jstr(b, "index") + "- " + jstr(b, "value") +
+           (st == "error" ? " ✗" : st == "right" ? " ✓" : "");
+  }
+  const std::string stem = jstr(q, "stem"), mark = "我的作答：";
+  const size_t p = stem.rfind(mark);
+  return out.empty() && p != std::string::npos ? stem.substr(p + mark.size()) : out;
+}
+
+// The labelled lines after a question, in the order every format shows them.
+std::vector<std::pair<std::string, std::string>> answer_lines(const json& q, const ExportOptions& o) {
+  std::vector<std::pair<std::string, std::string>> out;
+  if (o.include_my_answer) out.emplace_back("我的作答", my_answer(q));
+  if (o.include_answers) {
+    out.emplace_back("答案", jstr(q, "answer"));
+    out.emplace_back("解析", jstr(q, "analysis"));
+  }
+  std::erase_if(out, [](const auto& line) { return line.second.empty(); });
+  return out;
+}
+
+std::string export_md(const json& r, const ExportOptions& o) {
+  const json secs = filt_secs(r, o);
+  std::ostringstream os;
+  os << "# " << jstr(r, "title") << title_suffix(o) << "\n\n> 共 " << question_count(secs) << " 题\n\n";
+  for (const auto& s : secs) {
+    os << "## " << jstr(s, "title") << "\n\n";
+    for (const auto& q : s["questions"]) {
+      os << "### " << jstr(q, "number");
+      for (const auto& b : badges(q, o)) os << " · " << b;
+      os << "\n\n";
+      if (q.contains("media")) append_media_md(os, q["media"]);
+      const std::string tr = jstr(q, "transcript");
+      if (!tr.empty()) os << "> **听力原文**：" << replace_all(tr, "\n", "\n> ") << "\n\n";
+      os << jstr(q, "stemBlank") << "\n\n";
+      const json opts = q.value("options", json::array());
+      for (const auto& op : opts) os << "- **" << jstr(op, "label") << ".** " << jstr(op, "content", jstr(op, "text")) << "\n";
+      if (!opts.empty()) os << "\n";
+      const auto lines = answer_lines(q, o);
+      for (const auto& [label, text] : lines) os << "> **" << label << "**：" << replace_all(text, "\n", "\n> ") << "\n";
+      os << (lines.empty() ? "---\n\n" : "\n---\n\n");
+    }
+  }
+  return os.str();
+}
+
+std::string export_html(const json& r, const ExportOptions& o) {
+  const json secs = filt_secs(r, o);
+  const std::string title = esc_html(jstr(r, "title") + title_suffix(o));
+  std::ostringstream os;
+  os << "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>" << title
+     << "</title><style>body{font-family:system-ui,'Microsoft YaHei',sans-serif;max-width:820px;margin:0 auto;padding:24px;line-height:1.7;color:#1e293b}"
+     << ".bar{display:flex;justify-content:space-between;background:#f1f5f9;padding:10px 14px;border-radius:8px;margin-bottom:18px;font-size:13px}"
+     << ".bar button{background:#2563eb;color:#fff;border:0;padding:6px 14px;border-radius:6px;cursor:pointer}"
+     << "h2{font-size:16px;background:#f1f5f9;border-left:4px solid #2563eb;padding:7px 12px}.q{padding:12px 0;border-bottom:1px dashed #cbd5e1;break-inside:avoid}"
+     << ".qn{background:#2563eb;color:#fff;padding:1px 7px;border-radius:4px;font-size:12px;margin-right:6px}.b{font-size:12px;color:#1d4ed8;background:#eff6ff;padding:0 6px;border-radius:4px;margin-right:6px}"
+     << ".w{background:#fef2f2;color:#dc2626}.md,.tr{margin:6px 0;font-size:13px}.tr{padding:6px 10px;background:#f8fafc;border-left:3px solid #60a5fa}"
+     << ".an{margin-top:8px;padding:8px 12px;background:#f8fafc;border-left:3px solid #94a3b8;font-size:13.5px}ul{list-style:none;padding:0}@media print{.bar{display:none}body{padding:0}}</style></head><body>"
+     << "<div class=\"bar\"><span>按 Ctrl+P 选择「另存为 PDF」导出试卷</span><button onclick=\"window.print()\">打印 / PDF</button></div>"
+     << "<h1>" << title << "</h1><p style=\"color:#64748b;font-size:13px\">共 " << question_count(secs) << " 题</p>";
+  for (const auto& s : secs) {
+    os << "<section><h2>" << esc_html(jstr(s, "title")) << "</h2>";
+    for (const auto& q : s["questions"]) {
+      os << "<article class=\"q\"><div><span class=\"qn\">" << esc_html(jstr(q, "number")) << "</span>";
+      for (const auto& b : badges(q, o)) os << "<span class=\"b" << (b == "错题" ? " w" : "") << "\">" << esc_html(b) << "</span>";
+      os << "</div>";
+      if (q.contains("media")) append_media_html(os, q["media"]);
+      const std::string tr = jstr(q, "transcript");
+      if (!tr.empty()) os << "<div class=\"tr\"><b>听力原文：</b>" << render_rich_html(tr) << "</div>";
+      os << "<div>" << render_rich_html(jstr(q, "stemBlank")) << "</div>";
+      const json opts = q.value("options", json::array());
+      if (!opts.empty()) os << "<ul>";
+      for (const auto& op : opts)
+        os << "<li><b>" << esc_html(jstr(op, "label")) << ".</b> " << render_rich_html(jstr(op, "content", jstr(op, "text"))) << "</li>";
+      if (!opts.empty()) os << "</ul>";
+      const auto lines = answer_lines(q, o);
+      if (!lines.empty()) os << "<div class=\"an\">";
+      for (const auto& [label, text] : lines) os << "<div><b>" << label << "：</b>" << render_rich_html(text) << "</div>";
+      os << (lines.empty() ? "</article>" : "</div></article>");
+    }
+    os << "</section>";
+  }
+  return os << "</body></html>", os.str();
+}
+
+// Anki notes: front, back, tags. The cells are HTML, so audio and pictures work on the card.
+std::string export_tsv(const json& r, const ExportOptions& o) {
+  std::ostringstream os;
+  for (const auto& s : filt_secs(r, o))
+    for (const auto& q : s["questions"]) {
+      std::ostringstream media;
+      if (q.contains("media")) append_media_html(media, q["media"]);
+      const std::string tr = jstr(q, "transcript");
+      std::string front = (tr.empty() ? "" : "听力原文：" + tr + "\n\n") + jstr(q, "stemBlank"), back;
+      for (const auto& op : q.value("options", json::array()))
+        front += "\n" + jstr(op, "label") + ". " + jstr(op, "content", jstr(op, "text"));
+      for (const auto& [label, text] : answer_lines(q, o)) back += (back.empty() ? "" : "\n") + label + "：" + text;
+      const auto cell = [](const std::string& text) { return replace_all(replace_all(render_rich_html(text), "\r", ""), "\t", " "); };
+      os << media.str() << cell(front) << '\t' << cell(back) << "\tup366 " << jstr(q, "kind", "generic") << ' '
+         << sanitize_filename(jstr(r, "title")) << (q.value("isWrong", false) ? " wrong" : "") << '\n';
+    }
+  return os.str();
+}
+
+// The shape POST /api/reports takes, so an export can be imported again.
+std::string export_json(const json& r, const ExportOptions& o) {
+  json out = {{"title", jstr(r, "title")}, {"onlyWrong", o.only_wrong}, {"sections", filt_secs(r, o)}};
+  const auto drop = [](json& q, std::initializer_list<const char*> keys) { for (const char* k : keys) q.erase(k); };
+  for (auto& s : out["sections"])
+    for (auto& q : s["questions"]) {
+      drop(q, {"id"});
+      if (!o.include_my_answer) { q["stem"] = q["stemBlank"]; drop(q, {"blanks"}); }
+      if (!o.include_answers) drop(q, {"answer", "analysis"});
+      if (!o.include_meta) drop(q, {"score", "fullScore", "scoreText", "fullScoreText"});
+    }
+  return out.dump(2);
 }
 
 } // namespace
@@ -585,194 +726,18 @@ FormattedQuestion format_question(const json& raw, const std::string& section_ti
   return fq;
 }
 
-std::string sanitize_filename(const std::string& raw) {
-  std::string o;
-  for (unsigned char c : raw) {
-    if (std::string("/\\:*?\"<>|\r\n").find(static_cast<char>(c)) != std::string::npos) o.push_back('_');
-    else if (c != ' ' && c != '\t') o.push_back(static_cast<char>(c));
-  }
-  return o.empty() ? "up366_report" : (o.size() > 120 ? o.substr(0, 120) : o);
+std::string export_filename(const json& report, const ExportOptions& o) {
+  return sanitize_filename(jstr(report, "title")) + title_suffix(o);
 }
 
-std::string export_questions_md(const json& questions, const std::string& title) {
-  std::ostringstream os;
-  os << "# " << title << "\n\n> 共 " << questions.size() << " 题（已按题型格式化）\n\n";
-  for (const auto& q : questions) {
-    std::string label = kind_label_of(jstr(q, "kind", "generic"));
-    os << "## [" << label << "] " << jstr(q, "number") << (q.value("isWrong", false) ? " · 错题" : "") << "\n\n";
-    if (q.contains("media")) append_media_md(os, q["media"]);
-    std::string tr = jstr(q, "transcript");
-    if (!tr.empty()) os << "> **听力原文**：" << replace_all(tr, "\n", "\n> ") << "\n\n";
-    os << jstr(q, "prompt", jstr(q, "stemBlank")) << "\n\n";
-    for (const auto& op : q.value("options", json::array()))
-      os << "- **" << jstr(op, "label") << ".** " << jstr(op, "text", jstr(op, "content")) << "\n";
-    if (q.contains("options") && !q["options"].empty()) os << "\n";
-    std::string ans = jstr(q, "answer"), exp = jstr(q, "explanation", jstr(q, "analysis"));
-    if (!ans.empty()) os << "> **答案**：" << ans << "\n";
-    if (!exp.empty()) os << "> **解析**：" << replace_all(exp, "\n", "\n> ") << "\n";
-    if (!ans.empty() || !exp.empty()) os << "\n";
-    os << "---\n\n";
-  }
-  return os.str();
-}
-
-std::string export_questions_html(const json& questions, const std::string& title) {
-  std::ostringstream os;
-  os << "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>" << esc_html(title)
-     << "</title><style>body{font-family:system-ui,'Microsoft YaHei',sans-serif;max-width:820px;margin:0 auto;padding:24px;line-height:1.7;color:#1e293b}"
-     << ".bar{display:flex;justify-content:space-between;background:#f1f5f9;padding:10px 14px;border-radius:8px;margin-bottom:18px;font-size:13px}"
-     << ".bar button{background:#2563eb;color:#fff;border:0;padding:6px 14px;border-radius:6px;cursor:pointer}"
-     << ".q{padding:12px 0;border-bottom:1px dashed #cbd5e1;break-inside:avoid}.b{font-size:12px;background:#eff6ff;color:#1d4ed8;padding:1px 7px;border-radius:4px;margin-right:6px}"
-     << ".w{background:#fef2f2;color:#dc2626}.md,.tr{margin:6px 0;font-size:13px}.tr{padding:6px 10px;background:#f8fafc;border-left:3px solid #60a5fa}"
-     << ".an{margin-top:8px;padding:8px 12px;background:#f8fafc;border-left:3px solid #94a3b8;font-size:13.5px}ul{list-style:none;padding:0}"
-     << "@media print{.bar{display:none}body{padding:0}}</style></head><body>"
-     << "<div class=\"bar\"><span>共 " << questions.size() << " 道格式化题目</span><button onclick=\"window.print()\">打印 / PDF</button></div><h1>" << esc_html(title) << "</h1>";
-  for (const auto& q : questions) {
-    os << "<article class=\"q\"><div><span class=\"b\">" << esc_html(kind_label_of(jstr(q, "kind", "generic"))) << "</span>"
-       << "<strong>" << esc_html(jstr(q, "number")) << "</strong>"
-       << (q.value("isWrong", false) ? " <span class=\"b w\">错题</span>" : "") << "</div>";
-    if (q.contains("media")) append_media_html(os, q["media"]);
-    std::string tr = jstr(q, "transcript");
-    if (!tr.empty()) os << "<div class=\"tr\"><b>听力原文：</b>" << render_rich_html(tr) << "</div>";
-    os << "<div>" << render_rich_html(jstr(q, "prompt", jstr(q, "stemBlank"))) << "</div>";
-    if (q.contains("options") && !q["options"].empty()) {
-      os << "<ul>";
-      for (const auto& op : q["options"])
-        os << "<li><b>" << esc_html(jstr(op, "label")) << ".</b> " << render_rich_html(jstr(op, "text", jstr(op, "content"))) << "</li>";
-      os << "</ul>";
-    }
-    std::string ans = jstr(q, "answer"), exp = jstr(q, "explanation", jstr(q, "analysis"));
-    if (!ans.empty() || !exp.empty())
-      os << "<div class=\"an\">" << (ans.empty() ? "" : "<b>答案：</b>" + render_rich_html(ans) + "<br>")
-         << (exp.empty() ? "" : "<b>解析：</b>" + render_rich_html(exp)) << "</div>";
-    os << "</article>";
-  }
-  return os << "</body></html>", os.str();
-}
-
-std::string export_questions_tsv(const json& questions, const std::string& title) {
-  std::ostringstream os;
-  for (const auto& q : questions) {
-    std::string front = jstr(q, "prompt", jstr(q, "stemBlank"));
-    for (const auto& op : q.value("options", json::array()))
-      front += "\n" + jstr(op, "label") + ". " + jstr(op, "text", jstr(op, "content"));
-    std::string ans = jstr(q, "answer"), exp = jstr(q, "explanation", jstr(q, "analysis"));
-    std::string back = (ans.empty() ? "" : "答案：" + ans + "\n") + (exp.empty() ? "" : "解析：" + exp);
-    std::string tag = "up366 " + jstr(q, "kind", "generic") + (q.value("isWrong", false) ? " wrong" : "");
-    os << tsv_cell(front) << '\t' << tsv_cell(back) << '\t' << tag << '\n';
-  }
-  (void)title;
-  return os.str();
-}
-
-std::string export_markdown(const json& r, const ExportOptions& o) {
-  auto secs = filt_secs(r, o.only_wrong);
-  size_t total = 0; for (const auto& s : secs) total += s["questions"].size();
-  std::ostringstream os;
-  os << "# " << jstr(r, "title") << (o.only_wrong ? "（仅错题）" : "") << "\n\n> 共 " << total << " 题\n\n";
-  for (const auto& s : secs) {
-    os << "## " << jstr(s, "title") << "\n\n";
-    for (const auto& q : s["questions"]) {
-      os << "### **" << jstr(q, "number") << "**";
-      if (!jstr(q, "type").empty()) os << " [" << jstr(q, "type") << "]";
-      if (!jstr(q, "fullScoreText").empty()) os << " (" << jstr(q, "fullScoreText") << ")";
-      if (o.include_meta && !jstr(q, "scoreText").empty()) os << " · " << jstr(q, "scoreText");
-      os << "\n\n";
-      if (q.contains("media")) append_media_md(os, q["media"]);
-      std::string tr = jstr(q, "transcript");
-      if (!tr.empty()) os << "> **听力原文**：" << replace_all(tr, "\n", "\n> ") << "\n\n";
-      os << (o.include_my_answer ? jstr(q, "stem") : jstr(q, "stemBlank")) << "\n\n";
-      for (const auto& op : q.value("options", json::array()))
-        os << "- **" << jstr(op, "label") << ".** " << jstr(op, "content", jstr(op, "text")) << "\n";
-      if (q.contains("options") && !q["options"].empty()) os << "\n";
-      if (o.include_answers) {
-        std::string ans = jstr(q, "answer"), ana = jstr(q, "analysis");
-        if (!ans.empty()) os << "> **答案**：" << ans << "\n";
-        if (!ana.empty()) os << "> **解析**：" << replace_all(ana, "\n", "\n> ") << "\n";
-        if (!ans.empty() || !ana.empty()) os << "\n";
-      }
-      os << "---\n\n";
-    }
-  }
-  return os.str();
-}
-
-std::string export_printable_html(const json& r, const ExportOptions& o) {
-  auto secs = filt_secs(r, o.only_wrong);
-  std::string title = jstr(r, "title") + (o.only_wrong ? "（仅错题）" : "");
-  size_t total = 0; for (const auto& s : secs) total += s["questions"].size();
-  std::ostringstream os;
-  os << "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>" << esc_html(title)
-     << "</title><style>body{font-family:system-ui,'Microsoft YaHei',sans-serif;max-width:820px;margin:0 auto;padding:24px;line-height:1.7;color:#1e293b}"
-     << ".bar{display:flex;justify-content:space-between;background:#f1f5f9;padding:10px 14px;border-radius:8px;margin-bottom:18px;font-size:13px}"
-     << ".bar button{background:#2563eb;color:#fff;border:0;padding:6px 14px;border-radius:6px;cursor:pointer}"
-     << "h2{font-size:16px;background:#f1f5f9;border-left:4px solid #2563eb;padding:7px 12px}.q{padding:12px 0;border-bottom:1px dashed #cbd5e1;break-inside:avoid}"
-     << ".qn{background:#2563eb;color:#fff;padding:1px 7px;border-radius:4px;font-size:12px;margin-right:6px}.b{font-size:12px;color:#1d4ed8;background:#eff6ff;padding:0 6px;border-radius:4px;margin-right:6px}"
-     << ".md,.tr{margin:6px 0;font-size:13px}.tr{padding:6px 10px;background:#f8fafc;border-left:3px solid #60a5fa}"
-     << ".an{margin-top:8px;padding:8px 12px;background:#f8fafc;border-left:3px solid #94a3b8;font-size:13.5px}ul{list-style:none;padding:0}@media print{.bar{display:none}body{padding:0}}</style></head><body>"
-     << "<div class=\"bar\"><span>按 Ctrl+P 选择「另存为 PDF」导出试卷</span><button onclick=\"window.print()\">打印 / PDF</button></div>"
-     << "<h1>" << esc_html(title) << "</h1><p style=\"color:#64748b;font-size:13px\">共 " << total << " 题</p>";
-  for (const auto& s : secs) {
-    os << "<section><h2>" << esc_html(jstr(s, "title")) << "</h2>";
-    for (const auto& q : s["questions"]) {
-      os << "<article class=\"q\"><div><span class=\"qn\">" << esc_html(jstr(q, "number")) << "</span>";
-      if (!jstr(q, "type").empty()) os << "<span class=\"b\">" << esc_html(jstr(q, "type")) << "</span>";
-      if (o.include_meta && !jstr(q, "scoreText").empty()) os << "<span style=\"font-size:12px;color:#64748b\">" << esc_html(jstr(q, "scoreText")) << "</span>";
-      os << "</div>";
-      if (q.contains("media")) append_media_html(os, q["media"]);
-      std::string tr = jstr(q, "transcript");
-      if (!tr.empty()) os << "<div class=\"tr\"><b>听力原文：</b>" << render_rich_html(tr) << "</div>";
-      os << "<div>" << render_rich_html(o.include_my_answer ? jstr(q, "stem") : jstr(q, "stemBlank")) << "</div>";
-      if (q.contains("options") && !q["options"].empty()) {
-        os << "<ul>";
-        for (const auto& op : q["options"])
-          os << "<li><b>" << esc_html(jstr(op, "label")) << ".</b> " << render_rich_html(jstr(op, "content", jstr(op, "text"))) << "</li>";
-        os << "</ul>";
-      }
-      if (o.include_answers && (!jstr(q, "answer").empty() || !jstr(q, "analysis").empty())) {
-        std::string ans = jstr(q, "answer"), ana = jstr(q, "analysis");
-        os << "<div class=\"an\">" << (ans.empty() ? "" : "<b>答案：</b>" + render_rich_html(ans) + "<br>")
-           << (ana.empty() ? "" : "<b>解析：</b>" + render_rich_html(ana)) << "</div>";
-      }
-      os << "</article>";
-    }
-    os << "</section>";
-  }
-  return os << "</body></html>", os.str();
-}
-
-std::string export_anki_tsv(const json& r, const ExportOptions& o) {
-  std::string tag = "up366 " + sanitize_filename(jstr(r, "title"));
-  std::ostringstream os;
-  for (const auto& s : filt_secs(r, o.only_wrong))
-    for (const auto& q : s["questions"]) {
-      std::string front = jstr(q, "stemBlank");
-      for (const auto& op : q.value("options", json::array()))
-        front += "\n" + jstr(op, "label") + ". " + jstr(op, "content", jstr(op, "text"));
-      std::string ans = jstr(q, "answer"), ana = jstr(q, "analysis");
-      std::string back = (ans.empty() ? "" : "答案：" + ans + "\n") + (ana.empty() ? "" : "解析：" + ana);
-      os << tsv_cell(front) << '\t' << tsv_cell(back) << '\t' << tag << (q.value("isWrong", false) ? " wrong" : "") << '\n';
-    }
-  return os.str();
-}
-
-std::string export_filtered_json(const json& r, const ExportOptions& o) {
-  json out = {{"title", jstr(r, "title")}, {"onlyWrong", o.only_wrong}, {"sections", json::array()}};
-  for (const auto& s : filt_secs(r, o.only_wrong)) {
-    json qs = json::array();
-    for (const auto& q : s["questions"]) {
-      json item = {{"number", jstr(q, "number")}, {"type", jstr(q, "type")}, {"isWrong", q.value("isWrong", false)},
-          {"stem", o.include_my_answer ? jstr(q, "stem") : jstr(q, "stemBlank")}, {"options", q.value("options", json::array())}};
-      if (o.include_meta) item["scoreText"] = jstr(q, "scoreText");
-      if (o.include_my_answer) item["blanks"] = q.value("blanks", json::array());
-      if (o.include_answers) { item["answer"] = jstr(q, "answer"); item["analysis"] = jstr(q, "analysis"); }
-      if (q.contains("media")) item["media"] = q["media"];
-      if (q.contains("transcript")) item["transcript"] = q["transcript"];
-      qs.push_back(std::move(item));
-    }
-    out["sections"].push_back({{"title", s["title"]}, {"questions", std::move(qs)}});
-  }
-  return out.dump(2);
+const std::vector<ExportFormat>& export_formats() {
+  static const std::vector<ExportFormat> formats = {
+      {"md", "text/markdown; charset=utf-8", export_md},
+      {"html", "text/html; charset=utf-8", export_html},
+      {"tsv", "text/tab-separated-values; charset=utf-8", export_tsv},
+      {"json", "application/json; charset=utf-8", export_json},
+  };
+  return formats;
 }
 
 json parse_report_html(const std::string& raw_html, const std::string& fallback_title) {

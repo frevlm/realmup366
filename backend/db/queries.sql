@@ -126,6 +126,19 @@ WHERE report_id IN (SELECT id FROM reports WHERE cache_expires_at IS NULL) /*@fi
 ORDER BY id DESC
 LIMIT NULLIF(:limit, 0::bigint) OFFSET :offset;
 
+-- name: export_questions :many
+SELECT
+    q.section_id, r.title AS "report_title!", s.title AS "section_title!",
+    q.id, q.q_number, q.q_type, q.full_score, q.score,
+    q.full_score_text, q.score_text, q.knowledge_text, q.is_wrong,
+    q.stem, q.stem_blank, q.blanks_json, q.options_json, q.answer, q.analysis,
+    q.question_kind, q.formatted_json
+FROM questions q
+JOIN sections s ON s.id = q.section_id
+JOIN reports r ON r.id = q.report_id
+WHERE r.cache_expires_at IS NULL /*@filter*/
+ORDER BY r.id DESC, s.ord ASC, q.ord ASC;
+
 -- name: list_questions_for_reformat :many
 SELECT
     q.id, s.title AS "section_title!", q.q_number, q.q_type,

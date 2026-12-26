@@ -6,7 +6,7 @@ import { Picker } from './components/Picker.jsx';
 import { flowTo, mountWater } from './water.js';
 
 const PAGE_SIZE = 20;
-const FORMATS = { md: 'Markdown', html: 'HTML', json: 'JSON', tsv: 'TSV' };
+const FORMATS = { html: '打印 / PDF', md: 'Markdown 文档', tsv: 'Anki 卡片', json: 'JSON 数据' };
 const HOME = 'home';
 
 function useRequest(load) {

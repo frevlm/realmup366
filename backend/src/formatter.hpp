@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 #include "json.hpp"
 
 using json = nlohmann::json;
@@ -19,6 +20,7 @@ struct FormattedQuestion {
 };
 
 struct ExportOptions {
+  std::string kind;  // empty: every type
   bool only_wrong = false;
   bool include_answers = true;
   bool include_my_answer = true;
@@ -28,17 +30,15 @@ struct ExportOptions {
 std::string kind_label_of(const std::string& kind);
 FormattedQuestion format_question(const json& raw, const std::string& section_title);
 
-// Export a flat list of normalized formatted questions (no report banners/scores).
-std::string export_questions_md(const json& questions, const std::string& title);
-std::string export_questions_html(const json& questions, const std::string& title);
-std::string export_questions_tsv(const json& questions, const std::string& title);
-
-// Export a full report with section structure and export options.
-std::string sanitize_filename(const std::string& raw);
-std::string export_markdown(const json& report, const ExportOptions& opts);
-std::string export_printable_html(const json& report, const ExportOptions& opts);
-std::string export_anki_tsv(const json& report, const ExportOptions& opts);
-std::string export_filtered_json(const json& report, const ExportOptions& opts);
+// Every export is one of these formats of a report: {title, sections: [{title, questions}]}, the
+// questions as in GET /api/reports/:id. A collection of reports is given as one report.
+struct ExportFormat {
+  std::string name;  // the format= value and the file extension
+  std::string mime;
+  std::string (*render)(const json& report, const ExportOptions& opts);
+};
+const std::vector<ExportFormat>& export_formats();
+std::string export_filename(const json& report, const ExportOptions& opts);  // without the extension
 
 // Linear non-backtracking HTML parser for saved report1.up366.cn pages.
 json parse_report_html(const std::string& html, const std::string& fallback_title = "");

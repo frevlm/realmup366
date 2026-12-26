@@ -10,6 +10,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <pg/migrate.hpp>
@@ -110,6 +111,36 @@ pg::sql report_filter(const std::string& q) {
   if (q.empty()) return {};
   std::string like = escape_like(q);
   return {"AND (r.title ILIKE {} ESCAPE '\\' OR r.tags ILIKE {} ESCAPE '\\' OR r.notes ILIKE {} ESCAPE '\\')", like, like, like};
+}
+
+pg::sql question_filter(const std::string& kind, bool only_wrong, const std::string& query) {
+  pg::sql filter;
+  if (!kind.empty()) filter += pg::sql{" AND question_kind = {}", kind};
+  if (only_wrong) filter += pg::sql{" AND is_wrong = true"};
+  if (!query.empty()) {
+    std::string like = escape_like(query);
+    filter += pg::sql{" AND (stem ILIKE {} ESCAPE '\\' OR answer ILIKE {} ESCAPE '\\' OR analysis ILIKE {} ESCAPE '\\')", like, like, like};
+  }
+  return filter;
+}
+
+// A question as the API and every export give it.
+json question_json(const auto& q) {
+  json fq = parse_obj(q.formatted_json);
+  json item = {
+      {"id", q.id}, {"number", q.q_number}, {"type", q.q_type},
+      {"kind", q.question_kind}, {"kindLabel", kind_label_of(q.question_kind)},
+      {"fullScore", q.full_score ? json(*q.full_score) : json(nullptr)},
+      {"score", q.score ? json(*q.score) : json(nullptr)},
+      {"fullScoreText", q.full_score_text}, {"scoreText", q.score_text},
+      {"knowledgeText", q.knowledge_text}, {"isWrong", q.is_wrong},
+      {"stem", q.stem}, {"stemBlank", q.stem_blank},
+      {"blanks", parse_arr(q.blanks_json)}, {"options", parse_arr(q.options_json)},
+      {"answer", q.answer}, {"analysis", q.analysis},
+  };
+  if (fq.contains("media")) item["media"] = fq["media"];
+  if (fq.contains("transcript")) item["transcript"] = fq["transcript"];
+  return item;
 }
 
 } // namespace
@@ -352,21 +383,7 @@ std::optional<json> Database::get_report(int64_t id, int64_t account_id) {
     auto it = sec_idx.find(q.section_id);
     if (it == sec_idx.end()) continue;
     total_q++; if (q.is_wrong) wrong_q++;
-    json fq = parse_obj(q.formatted_json);
-    json item = {
-        {"id", q.id}, {"number", q.q_number}, {"type", q.q_type},
-        {"kind", q.question_kind}, {"kindLabel", kind_label_of(q.question_kind)},
-        {"fullScore", q.full_score ? json(*q.full_score) : json(nullptr)},
-        {"score", q.score ? json(*q.score) : json(nullptr)},
-        {"fullScoreText", q.full_score_text}, {"scoreText", q.score_text},
-        {"knowledgeText", q.knowledge_text}, {"isWrong", q.is_wrong},
-        {"stem", q.stem}, {"stemBlank", q.stem_blank},
-        {"blanks", parse_arr(q.blanks_json)}, {"options", parse_arr(q.options_json)},
-        {"answer", q.answer}, {"analysis", q.analysis},
-    };
-    if (fq.contains("media")) item["media"] = fq["media"];
-    if (fq.contains("transcript")) item["transcript"] = fq["transcript"];
-    out["sections"][it->second]["questions"].push_back(std::move(item));
+    out["sections"][it->second]["questions"].push_back(question_json(q));
   }
   out["questionCount"] = total_q;
   out["wrongCount"] = wrong_q;
@@ -511,19 +528,12 @@ json Database::get_overview() {
 }
 
 json Database::list_formatted_questions(const std::string& kind, bool only_wrong, const std::string& query,
-                                       std::optional<int> limit, int offset) {
-  const int row_limit = limit ? std::clamp(*limit, 1, 500) : 0;
+                                       int limit, int offset) {
   offset = std::max(0, offset);
-  pg::sql filter;
-  if (!kind.empty()) filter += pg::sql{" AND question_kind = {}", kind};
-  if (only_wrong) filter += pg::sql{" AND is_wrong = true"};
-  if (!query.empty()) {
-    std::string like = escape_like(query);
-    filter += pg::sql{" AND (stem ILIKE {} ESCAPE '\\' OR answer ILIKE {} ESCAPE '\\' OR analysis ILIKE {} ESCAPE '\\')", like, like, like};
-  }
+  const auto filter = question_filter(kind, only_wrong, query);
   pg::conn c(pool_);
   json items = json::array();
-  for (const auto& r : db::list_formatted_questions(c, {.limit = row_limit, .offset = offset, .filter = filter})) {
+  for (const auto& r : db::list_formatted_questions(c, {.limit = std::clamp(limit, 1, 500), .offset = offset, .filter = filter})) {
     json item = parse_obj(r.formatted_json);
     item["id"] = r.id;
     item["reportId"] = r.report_id;
@@ -533,6 +543,18 @@ json Database::list_formatted_questions(const std::string& kind, bool only_wrong
     items.push_back(std::move(item));
   }
   return items;
+}
+
+json Database::export_questions(const std::string& kind, bool only_wrong, const std::string& query) {
+  json out = {{"title", "UP366 题目汇总"}, {"sections", json::array()}};
+  std::int64_t section = 0;
+  pg::conn c(pool_);
+  for (const auto& q : db::export_questions(c, question_filter(kind, only_wrong, query))) {
+    if (q.section_id != std::exchange(section, q.section_id))
+      out["sections"].push_back({{"title", q.report_title + " · " + q.section_title}, {"questions", json::array()}});
+    out["sections"].back()["questions"].push_back(question_json(q));
+  }
+  return out;
 }
 
 int64_t Database::reformat_all() {

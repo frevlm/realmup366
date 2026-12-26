@@ -80,7 +80,9 @@ public:
   json list_source_keys();
   json get_overview();
   json list_formatted_questions(const std::string& kind, bool only_wrong, const std::string& query,
-                                std::optional<int> limit = std::nullopt, int offset = 0);
+                                int limit, int offset);
+  // Every saved question that fits, as one report with a section for each homework section.
+  json export_questions(const std::string& kind = "", bool only_wrong = false, const std::string& query = "");
   int64_t reformat_all();
   int64_t update_sync_progress(const json& payload);
 

@@ -267,10 +267,40 @@ jobs:
               export = Request(f"{base}/exports/formatted?format=json&q={marker}", headers=auth)
               with urlopen(export, timeout=15) as response:
                   items = json.load(response)
-              assert len({item["id"] for item in items}) == len(items) == 501
+              questions = [q for section in items["sections"] for q in section["questions"]]
+              assert len({q["number"] for q in questions}) == len(questions) == 501
           finally:
               with urlopen(Request(f"{base}/reports/{report_id}", headers=auth, method="DELETE"), timeout=15):
                   pass
+          PY
+          # Every export gives the same content in each format, and the JSON imports again as it was.
+          UP366_REPORT_ID=$ID python3 - <<'PY'
+          import json
+          import os
+          from urllib.request import Request, urlopen
+
+          base = "http://127.0.0.1:18366/api"
+          auth = {"X-API-Key": os.environ["UP366_API_KEY"]}
+          report = f"/reports/{os.environ['UP366_REPORT_ID']}"
+
+          def get(path, **request):
+              with urlopen(Request(base + path, headers=auth, **request), timeout=15) as response:
+                  return response.read().decode()
+
+          for path in (f"{report}/export?scope=wrong&", "/exports/wrong-book?", "/exports/formatted?wrong=1&", "/exports/file/wrong-book."):
+              for fmt in ("md", "html", "tsv", "json"):
+                  body = get(path + (fmt if path.endswith(".") else f"format={fmt}"))
+                  parts = ("Test ____(1)____", "good", "CI smoke analysis") + (() if fmt == "json" else ("1- bad ✗",))
+                  assert all(part in body for part in parts) and "OK ____(2)____" not in body, (path, fmt, body)
+              blank = get(f"{report}/export?format=md&answers=0&my=0&meta=0")
+              assert "Test ____(1)____" in blank and "good" not in blank and "bad" not in blank and "错题" not in blank
+          exported = get(f"{report}/export?format=json")
+          copy = json.loads(get("/reports?regen=0", data=exported.encode(), method="POST"))["id"]
+          try:
+              assert get(f"/reports/{copy}/export?format=json") == exported
+          finally:
+              get("/admin/flush", method="POST")
+              get(f"/reports/{copy}", method="DELETE")
           PY
           RUN_ID=$(api_curl -fsS -X POST http://127.0.0.1:18366/api/sync/progress -H 'Content-Type: application/json' -d '{"status":"running","total":2,"processed":1,"currentItem":"CI Task"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
           api_curl -fsS -X POST http://127.0.0.1:18366/api/sync/progress -H 'Content-Type: application/json' -d "{\"id\":$RUN_ID,\"status\":\"done\",\"total\":2,\"processed\":2,\"synced\":1,\"skipped\":1,\"failed\":0}" | grep -q '"id"'

@@ -75,19 +75,32 @@ sudo systemd-run --wait --pipe --collect --uid=ubuntu \
 - `GET  /api/reports/:id` — 获取完整报告详情
 - `PATCH /api/reports/:id` — 更新标题、标签、备注
 - `DELETE /api/reports/:id` — 删除报告
-- `GET  /api/reports/:id/export?format=md|html|json|tsv&scope=all|wrong&answers=1|0&my=1|0&meta=1|0` — 单报告导出
+- `GET  /api/reports/:id/export?format=&scope=all|wrong` — 单报告导出，见[导出格式](#导出格式)
 - `GET  /api/questions?kind=&wrong=&q=&limit=&offset=` — 格式化题目筛选
 - `GET  /api/questions/wrong?kind=&q=&limit=&offset=` — 跨报告错题查询
 - `GET  /api/sync/keys` — 已同步 `sourceKey` 列表
 - `POST /api/sync/progress` — 上报/更新同步进度
-- `GET  /api/exports` — 自动产出文件列表（`formatted_all.*`、`wrong-book.*`、`kind_<type>.*`）
-- `GET  /api/exports/formatted?format=json|md|html|tsv&kind=&wrong=0|1&q=` — 导出所有符合筛选条件的题目
-- `GET  /api/exports/wrong-book?format=md|html|tsv` — 下载错题总集
+- `GET  /api/exports` — 自动产出文件列表（`formatted_all.*`、`wrong-book.*`、`kind_<type>.*`，四种格式都有）
+- `GET  /api/exports/formatted?format=&kind=&wrong=0|1&q=` — 导出所有符合筛选条件的题目，不写 `format` 时为 `json`
+- `GET  /api/exports/wrong-book?format=` — 下载错题总集
 - `GET  /api/exports/file/:name` — 下载自动产出文件（带路径穿越校验）
 - `GET  /api/admin/users?q=&offset=` — 管理员按用户名查找本站账号，每页 20 个
 - `POST /api/admin/users/:id/action` — 管理员提交 JSON 字段 `action`，支持 `grant-admin`、`revoke-admin`、`disable`、`enable`、`revoke-sessions`
 - `POST /api/admin/flush` — 刷新 `pg::writeback` 缓存
 - `POST /api/admin/reformat` — 重新格式化全部题目并重建导出文件
+
+### 导出格式
+
+所有导出和自动产出文件共用四种 `format`，内容和顺序一致：题号、题型、错题标记、得分，听力原文、题干、选项，我的作答、答案、解析。
+
+| `format` | 用途 |
+| --- | --- |
+| `md` | Markdown 文档，默认 |
+| `html` | 网页，可打印或另存为 PDF |
+| `tsv` | Anki 卡片，三列依次为正面、背面、标签（`up366 题型 标题 wrong`） |
+| `json` | 数据，`{title, onlyWrong, sections: [{title, questions}]}`，可以直接交给 `POST /api/reports` 重新导入 |
+
+`answers=0` 去掉答案和解析，`my=0` 去掉我的作答，`meta=0` 去掉错题标记和得分。文件名是标题加上题型、「（仅错题）」或「（空白卷）」。
 
 ## CI/CD 与部署
 推送 `main` 或标签 `v*` 会触发 [`.github/workflows/release.yml`](./.github/workflows/release.yml)：

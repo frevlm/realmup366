@@ -38,7 +38,7 @@ async function download(url) {
     throw new Error(data?.error || 'HTTP ' + res.status);
   }
   const disposition = res.headers.get('Content-Disposition') || '';
-  const filename = /(?:^|;)\s*filename="([^"]+)"/i.exec(disposition)?.[1] || 'up366';
+  const filename = decodeURIComponent(/filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1] || 'up366');
   const objectUrl = URL.createObjectURL(await res.blob());
   const link = document.createElement('a');
   link.href = objectUrl;
