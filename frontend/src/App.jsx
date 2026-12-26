@@ -1,14 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { AccountForm, BindForm, Up366Form } from './components/AccountForms.jsx';
-import { IconButton, Menu } from './components/Controls.jsx';
+import { Icon, IconButton, Menu } from './components/Controls.jsx';
 import { Picker } from './components/Picker.jsx';
 import { flowTo, mountWater } from './water.js';
 
 const PAGE_SIZE = 20;
 const FORMATS = { md: 'Markdown', html: 'HTML', json: 'JSON', tsv: 'TSV' };
 const HOME = 'home';
-const ADMIN = 'admin';
 
 function useRequest(load) {
   const [result, setResult] = useState(null);
@@ -36,10 +35,10 @@ function Failure({ message, onRetry }) {
 function Page({ title, meta, tools, hidden, children }) {
   return (
     <section className="page" hidden={hidden}>
-      {tools && <div className="lg-glass tools">{tools}</div>}
+      {tools && <div className="tools">{tools}</div>}
       <div className="scroll">
         <h1>{title}</h1>
-        {meta && <p className="page-meta">{meta}</p>}
+        {meta && <div className="page-meta">{meta}</div>}
         {children}
       </div>
     </section>
@@ -47,6 +46,7 @@ function Page({ title, meta, tools, hidden, children }) {
 }
 
 function Pager({ offset, size, more, disabled, onChange }) {
+  if (!offset && !more) return null;
   return (
     <div className="pager">
       <IconButton icon="previous" label="上一页" disabled={disabled || offset === 0}
@@ -102,10 +102,9 @@ function CourseAssignments({ uid, course, onOpen, hidden }) {
   }
 
   return (
-    <Page title={course.name} meta={page?.data ? `共 ${total} 份作业` : '\u00a0'} hidden={hidden} tools={(
+    <Page title={course.name} hidden={hidden} meta={(
       <>
-        <Pager offset={offset} size={PAGE_SIZE} more={offset + PAGE_SIZE < total}
-          disabled={!page?.data || pending !== null} onChange={setOffset} />
+        {page?.data && `${total} 份作业`}
         <IconButton icon="refresh" label="刷新" disabled={pending !== null} onClick={retryPage} />
       </>
     )}>
@@ -131,6 +130,8 @@ function CourseAssignments({ uid, course, onOpen, hidden }) {
           })}
         </ul>
       )}
+      {page?.data && <Pager offset={offset} size={PAGE_SIZE} more={offset + PAGE_SIZE < total}
+        disabled={pending !== null} onChange={setOffset} />}
     </Page>
   );
 }
@@ -163,6 +164,8 @@ function QuestionMedia({ media }) {
   );
 }
 
+const kind = (question) => question?.kindLabel || question?.type;
+
 function AssignmentDetail({ id, onBack }) {
   const [attempt, setAttempt] = useState(0);
   const [onlyWrong, setOnlyWrong] = useState(false);
@@ -190,20 +193,20 @@ function AssignmentDetail({ id, onBack }) {
 
   return (
     <Page title={report?.title ?? '作业详情'}
-      meta={report && [scoreLabel(report), `${report.questionCount} 题`, `${report.wrongCount} 道错题`, report.tags].filter(Boolean).join(' · ')}
+      meta={report && [scoreLabel(report), report.tags].filter(Boolean).join(' · ')}
       tools={(
         <>
-          <IconButton icon="back" label="返回作业列表" onClick={onBack} />
+          <div className="lg-glass pill"><IconButton icon="back" label="返回作业列表" onClick={onBack} /></div>
           {report && (
-            <>
+            <div className="lg-glass pill">
               <Picker label="筛选作业题目" value={onlyWrong} onChange={setOnlyWrong}
-                items={[{ id: false, name: '全部题目' }, { id: true, name: '仅错题' }]} />
+                items={[{ id: false, name: `全部 ${report.questionCount}` }, { id: true, name: `错题 ${report.wrongCount}` }]} />
               <Menu label={exporting ? '正在导出…' : '导出'} busy={exporting}>
                 {Object.entries(FORMATS).map(([format, name]) => (
                   <a className="ghost" key={format} href={api.reportExportUrl(id, format, onlyWrong)} onClick={handleDownload}>{name}</a>
                 ))}
               </Menu>
-            </>
+            </div>
           )}
           {downloadError && <p className="assignment-error" role="alert">{downloadError}</p>}
         </>
@@ -211,38 +214,46 @@ function AssignmentDetail({ id, onBack }) {
       {!result && <p className="list-message" role="status">正在读取作业…</p>}
       {result?.error && <Failure message={result.error} onRetry={() => setAttempt((value) => value + 1)} />}
       {report && !sections.length && <p className="list-message">{onlyWrong ? '这份作业没有错题' : '这份作业暂无题目'}</p>}
-      {sections.map((section, index) => (
-        <section className="sheet question-section" key={index}>
-          <h2>{section.title || '题目'}</h2>
-          {section.questions.map((question) => (
-            <article className="question-item" key={question.id}>
-              <h3>
-                {[question.number, question.kindLabel || question.type, scoreLabel(question)].filter(Boolean).join(' · ')}
-                {question.isWrong && <span className="q-badge">错题</span>}
-              </h3>
-              {question.stem && <p className="question-text">{question.stem}</p>}
-              <QuestionMedia media={question.media} />
-              {question.options.length > 0 && (
-                <ul className="question-options">{question.options.map((option, optionIndex) => (
-                  <li key={optionIndex}>
-                    {typeof option === 'string' ? option : <>{option?.label && <b>{option.label}</b>}{option?.content}</>}
-                  </li>
-                ))}</ul>
-              )}
-              {(question.answer || question.analysis || question.transcript) && (
-                <details>
-                  <summary>查看答案与解析</summary>
-                  <div className="answer">
-                    {question.answer && <p className="question-text"><strong>答案</strong>{'\n'}{question.answer}</p>}
-                    {question.analysis && <p className="question-text"><strong>解析</strong>{'\n'}{question.analysis}</p>}
-                    {question.transcript && <p className="question-text"><strong>听力原文</strong>{'\n'}{question.transcript}</p>}
-                  </div>
-                </details>
-              )}
-            </article>
+      {sections.length > 0 && (
+        <div className="sheet">
+          {sections.map((section, index) => (
+            <section className="question-section" key={index}>
+              <h2>{section.title || '题目'}</h2>
+              {section.questions.map((question, position) => (
+                <article className="question-item" key={question.id}>
+                  <h3>
+                    {[question.number, kind(question) !== kind(section.questions[position - 1]) && kind(question)].filter(Boolean).join(' · ')}
+                    {(question.isWrong || question.score !== question.fullScore) && (
+                      <span className={question.isWrong ? 'q-badge' : undefined}>
+                        {[question.isWrong && '错题', scoreLabel(question)].filter(Boolean).join(' ')}
+                      </span>
+                    )}
+                  </h3>
+                  {question.stem && <p className="question-text">{question.stem}</p>}
+                  <QuestionMedia media={question.media} />
+                  {question.options.length > 0 && (
+                    <ul className="question-options">{question.options.map((option, optionIndex) => (
+                      <li key={optionIndex}>
+                        {typeof option === 'string' ? option : <>{option?.label && <b>{option.label}</b>}{option?.content}</>}
+                      </li>
+                    ))}</ul>
+                  )}
+                  {(question.answer || question.analysis || question.transcript) && (
+                    <details>
+                      <summary>查看答案与解析</summary>
+                      <div className="answer">
+                        {question.answer && <p className="question-text"><strong>答案</strong>{'\n'}{question.answer}</p>}
+                        {question.analysis && <p className="question-text"><strong>解析</strong>{'\n'}{question.analysis}</p>}
+                        {question.transcript && <p className="question-text"><strong>听力原文</strong>{'\n'}{question.transcript}</p>}
+                      </div>
+                    </details>
+                  )}
+                </article>
+              ))}
+            </section>
           ))}
-        </section>
-      ))}
+        </div>
+      )}
     </Page>
   );
 }
@@ -282,19 +293,15 @@ function UserAdmin({ currentId }) {
 
   const page = result?.data;
   return (
-    <Page title="用户管理" tools={(
-      <>
-        <form className="search" onSubmit={submit} role="search">
-          <input className="field-input" type="search" maxLength={32} aria-label="用户名" placeholder="用户名"
-            value={search} onChange={(event) => setSearch(event.target.value)} disabled={pending} />
-          <button className="lg-liquid btn-liquid" disabled={pending}>搜索</button>
-        </form>
-        <Pager offset={offset} size={page?.limit ?? PAGE_SIZE} more={page?.hasMore}
-          disabled={!page || pending} onChange={setOffset} />
-        {message && <p className={message.error ? 'assignment-error' : undefined}
-          role={message.error ? 'alert' : 'status'}>{message.text}</p>}
-      </>
+    <Page title="用户管理" meta={(
+      <form className="search" onSubmit={submit} role="search">
+        <input className="field-input" type="search" maxLength={32} aria-label="用户名" placeholder="按用户名搜索"
+          value={search} onChange={(event) => setSearch(event.target.value)} disabled={pending} />
+        <IconButton icon="search" label="搜索" type="submit" disabled={pending} />
+      </form>
     )}>
+      {message && <p className={message.error ? 'assignment-error' : 'page-meta'}
+        role={message.error ? 'alert' : 'status'}>{message.text}</p>}
       {!result && <p className="list-message" role="status">正在加载用户…</p>}
       {result?.error && <Failure message={result.error} onRetry={() => setRevision((value) => value + 1)} />}
       {page?.items.length === 0 && <p className="list-message">当前页没有匹配的用户</p>}
@@ -337,6 +344,7 @@ function UserAdmin({ currentId }) {
           ))}
         </ul>
       )}
+      {page && <Pager offset={offset} size={page.limit} more={page.hasMore} disabled={pending} onChange={setOffset} />}
     </Page>
   );
 }
@@ -417,31 +425,22 @@ function Workspace({ account, onAccount, onLogout }) {
 
   return (
     <div className="workspace">
-      <aside className="lg-glass side">
-        <strong className="brand">UP366 作业中心</strong>
-        {uid && (
-          <div className="binding">
-            <label htmlFor="active-up366-account">天学网账号</label>
-            <button className="ghost" onClick={() => setView({ binding: { uid } })}>更新会话</button>
-            <select id="active-up366-account" className="field-input" value={uid} onChange={({ target }) => (
-              target.value ? selectAccount(target.value) : setView({ binding: {} })
-            )}>
-              {account.up366Uids.map((value) => <option key={value} value={value}>UID {value}</option>)}
-              <option value="">绑定其他账号…</option>
-            </select>
-          </div>
-        )}
-        <Picker label="导航" value={admin ? ADMIN : view.binding ? null : course?.id ?? HOME}
-          items={account.isAdmin ? [...places, { id: ADMIN, name: '用户管理' }] : places}
-          onChange={(id) => {
-            if (id !== ADMIN) setCourseId(id);
-            setView({ admin: id === ADMIN });
-          }} />
-        <div className="user">
-          <span>{account.username}</span>
+      <aside className="side">
+        <nav className="lg-glass nav">
+          <Picker label="课程" items={places} value={admin || view.binding ? null : course?.id ?? HOME}
+            onChange={(id) => { setCourseId(id); setView({}); }} />
+        </nav>
+        <Menu label={<><Icon name="user" /><span>{account.username}</span></>} name={`账号：${account.username}`}>
+          {account.up366Uids.map((value) => (
+            <button className="ghost" key={value} aria-pressed={value === uid} onClick={() => selectAccount(value)}>天学网 UID {value}</button>
+          ))}
+          {uid && <button className="ghost" onClick={() => setView({ binding: { uid } })}>更新会话</button>}
+          <button className="ghost" onClick={() => setView({ binding: {} })}>{uid ? '绑定其他账号' : '绑定天学网账号'}</button>
+          <hr />
+          {account.isAdmin && <button className="ghost" onClick={() => setView({ admin: true })}>用户管理</button>}
           <button className="ghost" disabled={loggingOut} onClick={logout}>退出登录</button>
-          {error && <p className="assignment-error" role="alert">{error}</p>}
-        </div>
+        </Menu>
+        {error && <p className="assignment-error" role="alert">{error}</p>}
       </aside>
       {content()}
     </div>

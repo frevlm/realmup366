@@ -5,10 +5,12 @@ const PATHS = {
   previous: 'm15 6-6 6 6 6',
   next: 'm9 6 6 6-6 6',
   down: 'm6 9 6 6 6-6',
+  search: 'm20 20-4.5-4.5M17.5 11a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0',
+  user: 'M5 20a7 7 0 0 1 14 0M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
   refresh: 'M20 5v5h-5M4 19v-5h5M5.5 9.5a7 7 0 0 1 11.7-2.4L20 10M4 14l2.8 2.9a7 7 0 0 0 11.7-2.4',
 };
 
-function Icon({ name }) {
+export function Icon({ name }) {
   return <svg className="lg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d={PATHS[name]} /></svg>;
 }
 
