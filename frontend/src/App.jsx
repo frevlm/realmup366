@@ -310,7 +310,7 @@ function UserAdmin({ currentId }) {
                 </div>
               </div>
               {user.id !== currentId && (
-                <div className="button-row">
+                <Menu label="操作" name={`管理 ${user.username}`}>
                   {!user.disabled && (
                     <button className="ghost" disabled={pending}
                       onClick={() => act(user, user.isAdmin ? 'revoke-admin' : 'grant-admin',
@@ -331,7 +331,7 @@ function UserAdmin({ currentId }) {
                       撤销所有会话
                     </button>
                   )}
-                </div>
+                </Menu>
               )}
             </li>
           ))}

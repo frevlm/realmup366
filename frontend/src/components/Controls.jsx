@@ -16,7 +16,7 @@ export function IconButton({ icon, label, ...props }) {
   return <button className="ghost icon" type="button" aria-label={label} title={label} {...props}><Icon name={icon} /></button>;
 }
 
-export function Menu({ label, busy, children }) {
+export function Menu({ label, name, busy, children }) {
   const menu = useRef(null);
 
   useEffect(() => {
@@ -36,7 +36,7 @@ export function Menu({ label, busy, children }) {
 
   return (
     <details className="menu" ref={menu}>
-      <summary className="ghost" aria-busy={busy}>{label}<Icon name="down" /></summary>
+      <summary className="ghost" aria-label={name} aria-busy={busy}>{label}<Icon name="down" /></summary>
       <div className="menu-list" onClick={() => { menu.current.open = false; }}>{children}</div>
     </details>
   );
