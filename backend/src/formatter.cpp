@@ -7,7 +7,6 @@
 #include <optional>
 #include <sstream>
 #include <tuple>
-#include <unordered_set>
 #include <vector>
 
 namespace up366 {
@@ -129,12 +128,6 @@ bool has_any_word(const std::string& low, std::initializer_list<const char*> wor
   return false;
 }
 
-std::string norm_blank_key(const std::string& raw) {
-  std::string d;
-  for (char c : raw) if (std::isdigit(uc(c))) d.push_back(c);
-  return d.empty() ? trim(raw) : d;
-}
-
 std::string classify(const std::string& sec, const std::string& type, const json& opts, const json& blanks, const json& media) {
   std::string ctx = sec + " " + type;
   std::string low = lower_ascii(ctx);
@@ -159,276 +152,6 @@ std::string classify(const std::string& sec, const std::string& type, const json
   if (contains_any(ctx, {"填空", "拼写", "填词"}) || !blanks.empty())
     return "fill_blank";
   return "generic";
-}
-
-bool is_ans_delim(char c) {
-  return c == ',' || c == ';' || c == '|' || c == '\n' || c == '\r';
-}
-
-bool is_utf8_delim(const std::string& s, size_t p, size_t& len) {
-  if (is_ans_delim(s[p])) { len = 1; return true; }
-  if (!s.compare(p, 3, "，") || !s.compare(p, 3, "；")) { len = 3; return true; }
-  return false;
-}
-
-// Matches a blank marker like "1-", "1.", "1:", "1：", "(1)" at a safe left boundary.
-// Rejects timestamps (10:30) and decimals (3.14).
-bool match_blank_marker(const std::string& s, size_t pos, std::string& key, size_t& after) {
-  if (pos > 0) {
-    char prev = s[pos - 1];
-    bool ok_prev = std::isspace(uc(prev)) || is_ans_delim(prev);
-    if (!ok_prev && pos >= 3 && (!s.compare(pos - 3, 3, "，") || !s.compare(pos - 3, 3, "；"))) ok_prev = true;
-    if (!ok_prev) return false;
-  }
-  size_t i = pos;
-  bool paren = false;
-  if (i < s.size() && s[i] == '(') { paren = true; ++i; }
-  size_t ds = i;
-  while (i < s.size() && std::isdigit(uc(s[i]))) ++i;
-  if (i == ds || i - ds > 3) return false;
-  std::string num = s.substr(ds, i - ds);
-  while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) ++i;
-  if (paren) {
-    if (i >= s.size() || s[i] != ')') return false;
-    ++i;
-    while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) ++i;
-    if (i < s.size() && (s[i] == '-' || s[i] == '.' || s[i] == ':')) ++i;
-    else if (i + 3 <= s.size() && !s.compare(i, 3, "：")) i += 3;
-  } else {
-    if (i >= s.size()) return false;
-    char sep = s[i];
-    if (sep == '-' || sep == '.' || sep == ':') {
-      if ((sep == '.' || sep == ':') && i + 1 < s.size() && std::isdigit(uc(s[i + 1]))) return false;
-      ++i;
-    } else if (i + 3 <= s.size() && !s.compare(i, 3, "：")) {
-      i += 3;
-    } else {
-      return false;
-    }
-  }
-  while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) ++i;
-  if (i >= s.size()) return false;
-  key = norm_blank_key(num);
-  after = i;
-  return true;
-}
-
-json parse_answer_map(const std::string& answer) {
-  json map = json::object();
-  size_t i = 0, n = answer.size();
-  while (i < n) {
-    size_t dlen = 0;
-    if (std::isspace(uc(answer[i])) || is_utf8_delim(answer, i, dlen)) {
-      i += dlen ? dlen : 1;
-      continue;
-    }
-    std::string key; size_t vs = 0;
-    if (!match_blank_marker(answer, i, key, vs)) {
-      ++i;
-      continue;
-    }
-    size_t j = vs;
-    while (j < n) {
-      size_t dl = 0;
-      if (is_utf8_delim(answer, j, dl)) break;
-      std::string next_k; size_t next_v = 0;
-      if (j > vs && match_blank_marker(answer, j, next_k, next_v)) break;
-      ++j;
-    }
-    std::string val = trim(answer.substr(vs, j - vs));
-    if (!val.empty()) map[key] = val;
-    i = j;
-  }
-  return map;
-}
-
-bool is_ignored_hint(const std::string& low) {
-  static const std::unordered_set<std::string> kStop = {
-      "usa", "uk", "us", "note", "notes", "para", "paragraph", "etc", "eg", "ie",
-      "fig", "figure", "ref", "adj", "adv", "vt", "vi", "prep", "conj", "pron",
-      "num", "art", "int", "pl", "sing", "sb", "sth", "formal", "informal", "br",
-      "am", "line", "lines", "page", "pages", "example", "hint", "tip", "sec", "ch",
-  };
-  if (kStop.count(low)) return true;
-  for (const char* p : {"para ", "paragraph ", "note ", "line ", "page ", "ch ", "see ", "fig ", "sec "})
-    if (low.rfind(p, 0) == 0) return true;
-  return false;
-}
-
-json extract_hints(const std::string& stem) {
-  json hints = json::array();
-  for (size_t i = 0; i < stem.size(); ++i) {
-    if (stem[i] != '(') continue;
-    size_t close = stem.find(')', i + 1);
-    if (close == std::string::npos || close - i - 1 > 32) continue;
-    std::string raw = trim(stem.substr(i + 1, close - i - 1));
-    if (raw.empty() || !std::isalpha(uc(raw[0]))) continue;
-    bool valid = true;
-    for (char c : raw) if (!std::isalpha(uc(c)) && c != ' ' && c != '\'' && c != '-') { valid = false; break; }
-    if (!valid) continue;
-    if (raw.size() == 1) {
-      size_t l = i; while (l > 0 && std::isspace(uc(stem[l - 1]))) --l;
-      size_t r = close + 1; while (r < stem.size() && std::isspace(uc(stem[r]))) ++r;
-      bool adj = (l > 0 && stem[l - 1] == '_') || (r < stem.size() && stem[r] == '_');
-      if (adj && (raw == "a" || raw == "I")) hints.push_back(raw);
-    } else if (!is_ignored_hint(lower_ascii(raw))) {
-      hints.push_back(raw);
-    }
-    i = close;
-  }
-  return hints;
-}
-
-void append_utf8(std::string& out, std::uint32_t cp) {
-  if (cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return;
-  if (cp < 0x80) out.push_back(static_cast<char>(cp));
-  else if (cp < 0x800) {
-    out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-  } else if (cp < 0x10000) {
-    out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-    out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-  } else {
-    out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-    out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-    out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-  }
-}
-
-std::string decode_entities(const std::string& s) {
-  std::string o; o.reserve(s.size());
-  for (size_t i = 0; i < s.size(); ) {
-    if (s[i] == '&') {
-      size_t semi = s.find(';', i + 1);
-      if (semi != std::string::npos && semi - i <= 12) {
-        std::string_view ent(s.data() + i + 1, semi - i - 1);
-        if (ent == "nbsp") { o.push_back(' '); i = semi + 1; continue; }
-        if (ent == "amp") { o.push_back('&'); i = semi + 1; continue; }
-        if (ent == "lt") { o.push_back('<'); i = semi + 1; continue; }
-        if (ent == "gt") { o.push_back('>'); i = semi + 1; continue; }
-        if (ent == "quot") { o.push_back('"'); i = semi + 1; continue; }
-        if (ent == "apos") { o.push_back('\''); i = semi + 1; continue; }
-        if (ent == "ldquo") { o += "\xE2\x80\x9C"; i = semi + 1; continue; }
-        if (ent == "rdquo") { o += "\xE2\x80\x9D"; i = semi + 1; continue; }
-        if (ent == "lsquo") { o += "\xE2\x80\x98"; i = semi + 1; continue; }
-        if (ent == "rsquo") { o += "\xE2\x80\x99"; i = semi + 1; continue; }
-        if (ent == "mdash") { o += "\xE2\x80\x94"; i = semi + 1; continue; }
-        if (ent == "ndash") { o += "\xE2\x80\x93"; i = semi + 1; continue; }
-        if (ent == "hellip") { o += "\xE2\x80\xA6"; i = semi + 1; continue; }
-        if (ent == "times") { o += "\xC3\x97"; i = semi + 1; continue; }
-        if (ent == "divide") { o += "\xC3\xB7"; i = semi + 1; continue; }
-        if (ent == "minus") { o += "\xE2\x88\x92"; i = semi + 1; continue; }
-        if (ent == "deg") { o += "\xC2\xB0"; i = semi + 1; continue; }
-        if (ent == "copy") { o += "\xC2\xA9"; i = semi + 1; continue; }
-        if (ent == "plusmn") { o += "\xC2\xB1"; i = semi + 1; continue; }
-        if (ent.size() >= 2 && ent[0] == '#') {
-          bool hex = (ent[1] == 'x' || ent[1] == 'X');
-          size_t d0 = hex ? 2 : 1;
-          std::uint32_t cp = 0; bool ok = d0 < ent.size();
-          for (size_t k = d0; k < ent.size() && ok; ++k) {
-            char c = ent[k];
-            if (hex && std::isxdigit(uc(c))) cp = cp * 16 + (std::isdigit(uc(c)) ? c - '0' : (std::tolower(uc(c)) - 'a' + 10));
-            else if (!hex && std::isdigit(uc(c))) cp = cp * 10 + (c - '0');
-            else ok = false;
-            if (cp > 0x10FFFF) ok = false;
-          }
-          if (ok) { append_utf8(o, cp); i = semi + 1; continue; }
-        }
-      }
-    }
-    o.push_back(s[i++]);
-  }
-  return o;
-}
-
-bool match_ci(const std::string& s, size_t p, std::string_view lit) {
-  if (p + lit.size() > s.size()) return false;
-  for (size_t i = 0; i < lit.size(); ++i)
-    if (std::tolower(uc(s[p + i])) != std::tolower(uc(lit[i]))) return false;
-  return true;
-}
-
-std::string strip_script_style(const std::string& html) {
-  std::string o; o.reserve(html.size());
-  for (size_t i = 0; i < html.size(); ) {
-    if (html[i] == '<') {
-      const char* tag = match_ci(html, i, "<script") ? "script" : (match_ci(html, i, "<style") ? "style" : nullptr);
-      if (tag) {
-        size_t tlen = std::string_view(tag).size();
-        char next = (i + 1 + tlen < html.size()) ? html[i + 1 + tlen] : '\0';
-        if (std::isspace(uc(next)) || next == '>' || next == '/') {
-          size_t open_end = html.find('>', i + 1 + tlen);
-          if (open_end == std::string::npos) break;
-          std::string close_pat = std::string("</") + tag;
-          size_t j = open_end + 1;
-          while (j < html.size()) {
-            size_t cp = html.find('<', j);
-            if (cp == std::string::npos) { j = html.size(); break; }
-            if (match_ci(html, cp, close_pat)) {
-              size_t ce = html.find('>', cp + close_pat.size());
-              j = (ce == std::string::npos) ? html.size() : ce + 1;
-              break;
-            }
-            j = cp + 1;
-          }
-          i = j;
-          continue;
-        }
-      }
-    }
-    o.push_back(html[i++]);
-  }
-  return o;
-}
-
-std::string strip_tags(const std::string& html) {
-  std::string out; out.reserve(html.size());
-  bool in = false;
-  for (size_t i = 0; i < html.size(); ++i) {
-    if (html[i] == '<') {
-      if (match_ci(html, i, "<br") || match_ci(html, i, "</p>") || match_ci(html, i, "</div>") || match_ci(html, i, "</li>"))
-        out.push_back('\n');
-      in = true;
-    } else if (html[i] == '>') in = false;
-    else if (!in) out.push_back(html[i]);
-  }
-  out = decode_entities(out);
-  std::string norm; norm.reserve(out.size());
-  bool sp = false; int nl = 0;
-  for (char c : out) {
-    if (c == '\r') continue;
-    if (c == '\n') { sp = false; if (++nl <= 2) norm.push_back('\n'); }
-    else if (c == ' ' || c == '\t') { nl = 0; if (!sp) { norm.push_back(' '); sp = true; } }
-    else { sp = false; nl = 0; norm.push_back(c); }
-  }
-  return trim(norm);
-}
-
-// Linear helper: locate `marker`, skip to closing '>', extract until `end_tag`.
-std::string extract_after(const std::string& s, const std::string& marker, const std::string& end_tag, size_t from = 0, size_t* out_end = nullptr) {
-  size_t p = s.find(marker, from);
-  if (p == std::string::npos) return "";
-  size_t gt = s.find('>', p + marker.size());
-  if (gt == std::string::npos) return "";
-  size_t e = s.find(end_tag, gt + 1);
-  if (e == std::string::npos) return "";
-  if (out_end) *out_end = e + end_tag.size();
-  return strip_tags(s.substr(gt + 1, e - gt - 1));
-}
-
-std::string extract_labeled_text(const std::string& ch, const char* label) {
-  size_t llen = std::string_view(label).size();
-  for (size_t p = 0; (p = ch.find(label, p)) != std::string::npos; p += llen) {
-    size_t q = p + llen;
-    while (q < ch.size() && std::isspace(uc(ch[q]))) ++q;
-    bool has_colon = (q < ch.size() && ch[q] == ':') || (q + 3 <= ch.size() && !ch.compare(q, 3, "："));
-    if (!has_colon) continue;
-    std::string val = extract_after(ch, "u3-question-text__question--text", "</div>", q);
-    if (!val.empty()) return val;
-  }
-  return "";
 }
 
 std::string sanitize_filename(const std::string& raw) {
@@ -466,7 +189,7 @@ std::string question_text(const json& q) {
   return out;
 }
 
-// The student's answer: the graded blanks, or the line the collector puts under the stem.
+// The student's answer: the graded blanks, or the line the parser puts under the stem.
 std::string my_answer(const json& q) {
   std::string out;
   for (const auto& b : q.value("blanks", json::array())) {
@@ -562,7 +285,6 @@ FormattedQuestion format_question(const json& raw, const std::string& section_ti
   json media = raw.contains("media") && raw["media"].is_object() ? raw["media"] : json::object();
 
   fq.kind = classify(section_title, qtype, opts, blanks, media);
-  fq.kind_label = kind_label_of(fq.kind);
 
   bool has_bool_wrong = raw.contains("isWrong") && raw["isWrong"].is_boolean();
   bool wrong = has_bool_wrong ? raw["isWrong"].get<bool>() : false;
@@ -575,40 +297,9 @@ FormattedQuestion format_question(const json& raw, const std::string& section_ti
   }
   fq.is_wrong = wrong;
 
-  json ans_map = parse_answer_map(fq.answer);
-  json slots = json::array();
-  for (const auto& b : blanks) {
-    if (!b.is_object()) continue;
-    std::string idx = norm_blank_key(jstr(b, "index"));
-    slots.push_back({
-        {"index", idx},
-        {"userAnswer", jstr(b, "value")},
-        {"expectedAnswer", ans_map.contains(idx) ? ans_map[idx] : json("")},
-        {"status", jstr(b, "status", "unknown")},
-    });
-  }
-
-  json norm_opts = json::array();
-  for (const auto& o : opts) {
-    if (!o.is_object()) continue;
-    norm_opts.push_back({{"label", jstr(o, "label")}, {"text", jstr(o, "content", jstr(o, "text"))}});
-  }
-
-  fq.structured = {
-      {"kind", fq.kind}, {"kindLabel", fq.kind_label}, {"section", section_title},
-      {"number", jstr(raw, "number")}, {"prompt", fq.stem_blank},
-      {"answer", fq.answer}, {"explanation", fq.analysis}, {"isWrong", fq.is_wrong},
-  };
-  if (!slots.empty()) fq.structured["blanks"] = slots;
-  if (!ans_map.empty()) fq.structured["answerMap"] = ans_map;
-  if (!norm_opts.empty()) fq.structured["options"] = norm_opts;
-  if (fq.kind == "fill_blank" || fq.kind == "cloze_grammar") {
-    json hints = extract_hints(fq.stem_blank);
-    if (!hints.empty()) fq.structured["hints"] = hints;
-  }
-  if (!media.empty()) fq.structured["media"] = media;
+  if (!media.empty()) fq.extra["media"] = media;
   if (raw.contains("transcript") && raw["transcript"].is_string() && !raw["transcript"].get<std::string>().empty())
-    fq.structured["transcript"] = raw["transcript"];
+    fq.extra["transcript"] = raw["transcript"];
   return fq;
 }
 
@@ -635,63 +326,6 @@ std::optional<ExportFile> export_report(json report, const std::string& format, 
     return ExportFile{file, f.mime, std::move(body)};
   }
   return std::nullopt;
-}
-
-json parse_report_html(const std::string& raw_html, const std::string& fallback_title) {
-  std::string html = strip_script_style(raw_html);
-  json res = {{"title", fallback_title.empty() ? "导入的 HTML 报告" : fallback_title}, {"sections", json::array()}};
-  if (size_t bp = html.find("back-dest"); bp != std::string::npos) {
-    if (size_t gt = html.find('>', bp); gt != std::string::npos) {
-      if (size_t lt = html.find('<', gt + 1); lt != std::string::npos) {
-        std::string t = strip_tags(html.substr(gt + 1, lt - gt - 1));
-        if (!t.empty()) res["title"] = t;
-      }
-    }
-  }
-  std::vector<size_t> pos;
-  for (size_t p = 0; (p = html.find("ques-answer-item", p)) != std::string::npos; p += 16) pos.push_back(p);
-  json* cur = nullptr;
-  for (size_t i = 0; i < pos.size(); ++i) {
-    std::string ch = html.substr(pos[i], (i + 1 < pos.size() ? pos[i + 1] : html.size()) - pos[i]);
-    if (ch.find("stem_content") != std::string::npos && ch.find("container__single-question") == std::string::npos) {
-      std::string stitle = extract_after(ch, "stem_content", "</b>");
-      if (!stitle.empty()) {
-        res["sections"].push_back({{"title", stitle}, {"questions", json::array()}});
-        cur = &res["sections"].back();
-      }
-      continue;
-    }
-    if (ch.find("container__single-question") == std::string::npos) continue;
-    if (!cur) { res["sections"].push_back({{"title", "题目"}, {"questions", json::array()}}); cur = &res["sections"].back(); }
-    std::string num;
-    if (size_t ip = ch.find("info-item"); ip != std::string::npos) {
-      if (size_t pr = ch.find("primary", ip); pr != std::string::npos)
-        num = extract_after(ch, "<span", "</span>", pr);
-    }
-    std::string stem = extract_after(ch, "u3-question-text__question--text", "</div>");
-    std::string ans = extract_labeled_text(ch, "答案");
-    std::string ana = extract_labeled_text(ch, "解析");
-    json opts = json::array();
-    for (size_t op = 0; (op = ch.find("u3-option__label", op)) != std::string::npos; ) {
-      size_t after_lbl = op;
-      std::string lbl = extract_after(ch, "u3-option__label", "</div>", op, &after_lbl);
-      size_t cp = ch.find("u3-option__content", after_lbl);
-      if (cp == std::string::npos) break;
-      size_t after_cnt = cp;
-      std::string content = extract_after(ch, "u3-question-text__question--text", "</div>", cp, &after_cnt);
-      opts.push_back({{"label", lbl}, {"content", content}});
-      if (after_cnt == cp) break;
-      op = std::max(after_cnt, op + 1);
-    }
-    if (!stem.empty() || !ans.empty()) {
-      (*cur)["questions"].push_back({
-          {"number", num}, {"isWrong", ch.find("is-error") != std::string::npos},
-          {"stem", stem}, {"stemBlank", stem}, {"blanks", json::array()},
-          {"options", std::move(opts)}, {"answer", ans}, {"analysis", ana},
-      });
-    }
-  }
-  return res;
 }
 
 } // namespace up366

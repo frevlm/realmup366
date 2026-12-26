@@ -39,13 +39,6 @@ jobs:
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cmake libpq-dev postgresql-client libcurl4-openssl-dev libssl-dev libsodium-dev pkg-config curl
 
-      - name: Build and test C++20 collector
-        run: |
-          cmake -S collector -B collector/build -DCMAKE_BUILD_TYPE=Release
-          cmake --build collector/build -j "$(nproc)"
-          ctest --test-dir collector/build --output-on-failure
-          strip collector/build/up366-collector
-
       - name: Build frevlm/libpg pg_tablegen and generate typed headers
         run: |
           git clone --depth 1 --branch v0.4.0 https://github.com/frevlm/libpg.git /tmp/libpg
@@ -70,7 +63,8 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DFETCHCONTENT_SOURCE_DIR_LIBPG=/tmp/libpg \
             -DUP366_GENERATED_DIR="$(pwd)/backend/src/generated"
-          cmake --build backend/build --target up366-server -j "$(nproc)"
+          cmake --build backend/build --target up366-server up366-parser-test -j "$(nproc)"
+          ctest --test-dir backend/build --output-on-failure
           strip backend/build/up366-server
           ls -lh backend/build/up366-server
           ldd backend/build/up366-server
@@ -97,14 +91,14 @@ jobs:
           api_curl -fsS http://127.0.0.1:18366/api/health | tee /tmp/health.json
           grep -q '"dbDriver":"frevlm/libpg"' /tmp/health.json
 
-          # Exercise the upload the collector makes.
-          COLLECTOR_ID=$(api_curl -fsS -X POST 'http://127.0.0.1:18366/api/reports' \
+          # Import one report by hand and find it in the list.
+          IMPORT_ID=$(api_curl -fsS -X POST 'http://127.0.0.1:18366/api/reports' \
             -H 'Content-Type: application/json' \
-            -d '{"sourceKey":"up366:ci-smoke-collector","title":"Collector Test","sections":[{"title":"Listening","questions":[{"number":"1","stem":"Collector Smoke Question"}]}]}' \
+            -d '{"sourceKey":"ci-smoke-import","title":"Import Test","sections":[{"title":"Listening","questions":[{"number":"1","stem":"Import Smoke Question"}]}]}' \
             | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
-          api_curl -fsS 'http://127.0.0.1:18366/api/reports?q=Collector&limit=1&offset=0' |
+          api_curl -fsS 'http://127.0.0.1:18366/api/reports?q=Import&limit=1&offset=0' |
             python3 -c 'import json, sys; page = json.load(sys.stdin); row, = page["items"]; assert row["questionCount"] == page["total"] == 1 and "sections" not in row'
-          api_curl -fsS -X DELETE "http://127.0.0.1:18366/api/reports/$COLLECTOR_ID" | grep -q '"deleted":true'
+          api_curl -fsS -X DELETE "http://127.0.0.1:18366/api/reports/$IMPORT_ID" | grep -q '"deleted":true'
 
           # Verify per-account cache keys, report visibility, export authorization and session revocation.
           base=http://localhost:18366/api
@@ -232,19 +226,6 @@ jobs:
             | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
           test "$ID" -gt 0
 
-          # Verify per-type endpoints, overview & sync progress
-          api_curl -fsS "http://127.0.0.1:18366/api/sync/keys" | grep -q "ci-smoke-1"
-          api_curl -fsS "http://127.0.0.1:18366/api/questions?kind=fill_blank&wrong=1" | grep -q "good"
-          api_curl -fsS "http://127.0.0.1:18366/api/questions/wrong?kind=fill_blank&q=good&wrong=0" \
-            | python3 -c 'import json,sys; items=json.load(sys.stdin)["items"]; assert len(items) == 1 and items[0]["isWrong"]'
-          RUN_ID=$(api_curl -fsS -X POST http://127.0.0.1:18366/api/sync/progress -H 'Content-Type: application/json' -d '{"status":"running","total":2,"processed":1,"currentItem":"CI Task"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
-          api_curl -fsS -X POST http://127.0.0.1:18366/api/sync/progress -H 'Content-Type: application/json' -d "{\"id\":$RUN_ID,\"status\":\"done\",\"total\":2,\"processed\":2,\"synced\":1,\"skipped\":1,\"failed\":0}" | grep -q '"id"'
-          api_curl -fsS "http://127.0.0.1:18366/api/overview" | grep -q "fill_blank"
-
-          # Trigger reformat endpoint
-          api_curl -fsS -X POST http://127.0.0.1:18366/api/admin/reformat | tee /tmp/reformat.json
-          python3 -c "import json; d = json.load(open('/tmp/reformat.json')); assert isinstance(d, dict)"
-
           # Trigger writeback view + export postings
           api_curl -fsS "http://127.0.0.1:18366/api/reports/$ID" | grep -q "CI Smoke Test"
           UP366_REPORT_ID=$ID python3 - <<'PY'
@@ -268,7 +249,6 @@ jobs:
           call("/admin/flush", method="POST")
           call(f"/reports/{copy}", method="DELETE")
           PY
-          api_curl -fsS "http://127.0.0.1:18366/api/questions?wrong=1" | grep -q "fill_blank"
 
           # Flush writeback cache and confirm events + counters committed
           api_curl -fsS -X POST http://127.0.0.1:18366/api/admin/flush | grep -q '"flushed":true'
@@ -293,13 +273,11 @@ jobs:
           api_curl -fsS -X DELETE "http://127.0.0.1:18366/api/reports/$ID" | grep -q '"deleted":true'
           echo "All libpg smoke tests passed!"
 
-      - name: Upload compiled backend and collector
+      - name: Upload compiled backend
         uses: actions/upload-artifact@v4
         with:
           name: backend-bin
-          path: |
-            backend/build/up366-server
-            collector/build/up366-collector
+          path: backend/build/up366-server
           if-no-files-found: error
 
   build-frontend:
@@ -348,7 +326,7 @@ jobs:
       - name: Create binary-only release tarball (no source code)
         run: |
           mkdir -p release-stage/bin release-stage/deploy
-          install -m 0755 compiled/backend/build/up366-server compiled/collector/build/up366-collector release-stage/bin/
+          install -m 0755 compiled/up366-server release-stage/bin/
           cp deploy/up366-service.service release-stage/deploy/
           cp deploy/nginx-up366.revlm.com.conf release-stage/deploy/
           tar -czf up366-linux-x86_64.tar.gz -C release-stage bin dist deploy
@@ -555,14 +533,6 @@ jobs:
             sudo systemctl enable up366-service
             trap - ERR
 
-            install -m 0755 "$STAGE/bin/up366-collector" /opt/up366/bin/up366-collector.new
-            mv -f /opt/up366/bin/up366-collector.new /opt/up366/bin/up366-collector
-            if systemctl cat up366-collector.timer >/dev/null 2>&1; then
-              sudo systemctl disable --now up366-collector.timer
-            fi
-            if systemctl is-active --quiet up366-collector.service; then
-              sudo systemctl stop up366-collector.service
-            fi
             echo ""
             echo "Health check OK!"
           EOF

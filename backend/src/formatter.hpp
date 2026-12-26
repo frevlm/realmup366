@@ -10,13 +10,12 @@ namespace up366 {
 
 struct FormattedQuestion {
   std::string kind;          // fill_blank | cloze_grammar | reading_7_choose_5 | error_correction | choice | listening | vocab | speaking | writing | generic
-  std::string kind_label;    // Chinese display label
   std::string stem;
   std::string stem_blank;
   std::string answer;
   std::string analysis;
   bool is_wrong = false;
-  json structured;           // normalized type-specific JSON payload
+  json extra = json::object();  // media and transcript, kept in formatted_json
 };
 
 std::string kind_label_of(const std::string& kind);
@@ -29,8 +28,5 @@ struct ExportFile {
 };
 // A report (as Database::get_report gives it) as an md, html, tsv or json file; nothing for another format.
 std::optional<ExportFile> export_report(json report, const std::string& format, bool only_wrong);
-
-// Linear non-backtracking HTML parser for saved report1.up366.cn pages.
-json parse_report_html(const std::string& html, const std::string& fallback_title = "");
 
 } // namespace up366

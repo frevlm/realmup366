@@ -71,10 +71,5 @@ export const api = {
       { method: 'POST', signal }),
   reportExportUrl: (id, format, onlyWrong) =>
     `${BASE}/reports/${id}/export?${new URLSearchParams({ format, scope: onlyWrong ? 'wrong' : 'all' })}`,
-  overview: () => request('/overview'),
-  createReport: (payload) => request('/reports', { method: 'POST', body: JSON.stringify(payload) }),
-  importHtml: (payload) =>
-    request('/reports/import-html', { method: 'POST', body: JSON.stringify(payload) }),
-  reformatAll: () => request('/admin/reformat', { method: 'POST' }),
   download,
 };

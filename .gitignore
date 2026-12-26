@@ -22,8 +22,6 @@ dist/
 *.tar.gz
 *.sha256
 collector/.profile/
-collector/__pycache__/
-collector/build/
 
 # Local credentials and application data
 .env

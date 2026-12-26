@@ -77,12 +77,6 @@ public:
   int64_t upsert_report(const json& payload, int64_t account_id = 0, const std::string& cache_key = "");
   bool update_report_meta(int64_t id, const json& patch);
   bool delete_report(int64_t id);
-  json list_source_keys();
-  json get_overview();
-  json list_formatted_questions(const std::string& kind, bool only_wrong, const std::string& query,
-                                int limit, int offset);
-  int64_t reformat_all();
-  int64_t update_sync_progress(const json& payload);
 
   // High-frequency counter mutations + audit log via atomic pg::posting.
   void record_view(int64_t report_id);

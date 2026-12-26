@@ -40,8 +40,8 @@ add_executable(up366-server
   src/accounts.cpp
   src/db.cpp
   src/formatter.cpp
-  ../collector/src/upstream.cpp
-  ../collector/src/xml_parser.cpp
+  src/upstream.cpp
+  src/xml_parser.cpp
 )
 
 # Generated headers from pg_tablegen live under src/generated (or CMAKE_BINARY_DIR/generated)
@@ -52,7 +52,6 @@ target_include_directories(up366-server PRIVATE
   "${UP366_GENERATED_DIR}"
   "${httplib_SOURCE_DIR}"
   "${nlohmann_json_SOURCE_DIR}"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../collector/src"
 )
 
 target_link_libraries(up366-server PRIVATE
@@ -83,3 +82,9 @@ configure_file(
   @ONLY
 )
 target_include_directories(up366-server PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+
+enable_testing()
+add_executable(up366-parser-test tests/test_xml_parser.cpp src/xml_parser.cpp)
+target_include_directories(up366-parser-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${nlohmann_json_SOURCE_DIR}")
+target_compile_options(up366-parser-test PRIVATE -Wall -Wextra)
+add_test(NAME xml_parser_tests COMMAND up366-parser-test)
