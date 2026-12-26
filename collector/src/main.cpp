@@ -14,9 +14,11 @@
 
 #include <curl/curl.h>
 #include "json.hpp"
+#include "web_request.hpp"
 #include "xml_parser.hpp"
 
 using json = nlohmann::json;
+using up366::collector::FormContext;
 
 namespace {
 
@@ -65,11 +67,13 @@ class CurlClient {
                    const std::string& url,
                    const std::string& body,
                    const std::vector<std::string>& headers,
-                   const std::string& cookie = "") {
+                   const std::string& cookie = "",
+                   bool student_desktop = false) {
     HttpResp r;
     curl_easy_reset(curl_);
     curl_easy_setopt(curl_, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl_, CURLOPT_ACCEPT_ENCODING, "");
+    if (student_desktop) up366::collector::configure_student_desktop_transport(curl_);
     curl_easy_setopt(curl_, CURLOPT_CONNECTTIMEOUT, 10L);
     curl_easy_setopt(curl_, CURLOPT_TIMEOUT, 30L);
     curl_easy_setopt(curl_, CURLOPT_WRITEFUNCTION, write_cb);
@@ -100,17 +104,10 @@ class CurlClient {
 
   HttpResp post_form(const std::string& url,
                      const std::string& form_body,
-                     const std::string& origin,
+                     FormContext context,
                      const std::string& cookie) {
-    return request("POST", url, form_body,
-                   {
-                       "Content-Type: application/x-www-form-urlencoded; charset=UTF-8",
-                       "X-Requested-With: XMLHttpRequest",
-                       "Accept: application/json, text/plain, */*",
-                       "Origin: " + origin,
-                       "Referer: " + origin + "/",
-                   },
-                   cookie);
+    return request("POST", url, form_body, up366::collector::form_headers(url, context), cookie,
+                   context == FormContext::StudentDesktop);
   }
 
   HttpResp post_json(const std::string& url, const json& payload, const std::string& api_key) {
@@ -257,7 +254,7 @@ int collect() {
 
   // 1. Validate session and resolve uid (never log uid or cookie).
   auto user_r = cli.post_form("https://user-api.up366.cn/client/user/currentuser",
-                              "", "https://student.up366.cn", cookie);
+                              "", FormContext::StudentDesktop, cookie);
   json user_j = parse_json_resp(user_r);
   if (is_auth_failure(user_r, user_j))
     return fail("auth", "UP366 会话已失效，请重新登录并更新 session.json");
@@ -267,7 +264,7 @@ int collect() {
 
   // 2. Fetch student courses.
   auto course_r = cli.post_form("https://course-api.up366.cn/client/course/list-of-student/v2",
-                                "status=1&pager.pageSize=999", "https://student.up366.cn", cookie);
+                                "status=1&pager.pageSize=999", FormContext::StudentDesktop, cookie);
   json course_j = parse_json_resp(course_r);
   if (!upstream_ok(course_j) || !course_j["data"].contains("list") || !course_j["data"]["list"].is_array())
     return fail("courses", "拉取课程列表失败（HTTP " + std::to_string(course_r.status) + "）");
@@ -284,7 +281,7 @@ int collect() {
   for (int64_t cid : course_ids) {
     auto fin_r = cli.post_form("https://studytask-api.up366.cn/client/student/all/course/finish/job/v2",
                                "courseId=" + std::to_string(cid) + "&version=",
-                               "https://student.up366.cn", cookie);
+                               FormContext::StudentDesktop, cookie);
     json fin_j = parse_json_resp(fin_r);
     if (!upstream_ok(fin_j) || !fin_j["data"].contains("finishedList") || !fin_j["data"]["finishedList"].is_array())
       return fail("tasks", "拉取已完成任务失败（HTTP " + std::to_string(fin_r.status) + "）");
@@ -343,7 +340,7 @@ int collect() {
                        "&uid=" + std::to_string(uid) + "&batchId=&resetQuestionNo2=0";
     auto fetch = [&] {
       return cli.post_form("https://user-report-api.up366.cn/client/user/study-task/task-test/report-v2",
-                           form, "https://report1.up366.cn", cookie);
+                           form, FormContext::ReportWeb, cookie);
     };
     auto response = fetch();
     if (!response.err.empty() || response.status >= 500) {

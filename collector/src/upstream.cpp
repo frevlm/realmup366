@@ -13,12 +13,12 @@
 #include <curl/curl.h>
 #include <openssl/evp.h>
 
+#include "web_request.hpp"
 #include "xml_parser.hpp"
 
 namespace up366::collector {
 namespace {
 
-constexpr auto kStudentOrigin = "https://student.up366.cn";
 constexpr auto kCurrentUser = "https://user-api.up366.cn/client/user/currentuser";
 constexpr auto kServiceTicket = "https://sso.up366.cn/v1/serviceTicket";
 
@@ -56,8 +56,8 @@ class CurlClient {
 
   HttpResp post_form(const std::string& url,
                      const std::string& body,
-                     const std::string& origin,
-                     const std::string& cookie, bool native_login = false) {
+                     FormContext context,
+                     const std::string& cookie, bool store_login_cookies = false) {
     HttpResp r;
     curl_easy_reset(curl_);
     curl_easy_setopt(curl_, CURLOPT_URL, url.c_str());
@@ -66,6 +66,7 @@ class CurlClient {
     curl_easy_setopt(curl_, CURLOPT_CAINFO, static_cast<const char*>(nullptr));
 #endif
     curl_easy_setopt(curl_, CURLOPT_ACCEPT_ENCODING, "");
+    if (context == FormContext::StudentDesktop) configure_student_desktop_transport(curl_);
     const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
         deadline_ - std::chrono::steady_clock::now()).count();
     if (remaining <= 0) throw UpstreamError(504, "天学网请求超时，请稍后重试");
@@ -78,22 +79,13 @@ class CurlClient {
                      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
 
     curl_easy_setopt(curl_, CURLOPT_COOKIE, cookie.c_str());
-    if (native_login) curl_easy_setopt(curl_, CURLOPT_COOKIEFILE, "");
+    if (store_login_cookies) curl_easy_setopt(curl_, CURLOPT_COOKIEFILE, "");
     curl_easy_setopt(curl_, CURLOPT_POST, 1L);
     curl_easy_setopt(curl_, CURLOPT_POSTFIELDS, body.c_str());
     curl_easy_setopt(curl_, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
 
     struct curl_slist* hlist = nullptr;
-    std::vector<std::string> headers = {
-        "Content-Type: application/x-www-form-urlencoded; charset=UTF-8",
-        "X-Requested-With: XMLHttpRequest",
-        "Accept: application/json, text/plain, */*",
-        "Origin: " + origin,
-        "Referer: " + origin + "/",
-    };
-    if (url.starts_with("https://sso.up366.cn/") || url.starts_with("https://user-api.up366.cn/"))
-      headers.emplace_back("Custom-Agent: student-web-6.12.1");
-    for (const auto& h : headers) hlist = curl_slist_append(hlist, h.c_str());
+    for (const auto& h : form_headers(url, context)) hlist = curl_slist_append(hlist, h.c_str());
     if (hlist) curl_easy_setopt(curl_, CURLOPT_HTTPHEADER, hlist);
 
     r.result = curl_easy_perform(curl_);
@@ -154,14 +146,14 @@ std::string text_field(const json& item, const char* key) {
 }
 
 std::string service_ticket(CurlClient& client, const std::string& cookie, const std::string& service,
-                           const std::string& origin, const json& upstream) {
+                           FormContext context, const json& upstream) {
   const auto& result = upstream_result(upstream);
   if (cookie.empty() || !result.contains("code") || (result["code"] != -21 && result["code"] != -22) ||
       !upstream.contains("data")) return {};
   const auto endpoint = text_field(upstream["data"], "serverTicketUrl");
   if (endpoint != kServiceTicket && endpoint != "http://sso.up366.cn/v1/serviceTicket") return {};
 
-  const auto response = client.post_form(kServiceTicket, "service=" + client.escape(service), origin, cookie);
+  const auto response = client.post_form(kServiceTicket, "service=" + client.escape(service), context, cookie);
   if (response.result == CURLE_OPERATION_TIMEDOUT)
     throw UpstreamError(504, "天学网请求超时，请稍后重试");
   if (response.status == 429) throw UpstreamError(429, "天学网请求过于频繁，请稍后重试");
@@ -191,15 +183,15 @@ bool is_auth_failure(const HttpResp& resp, const json& j) {
 }
 
 json post(CurlClient& client, const std::string& cookie, const std::string& url,
-          const std::string& form, const std::string& origin, const std::string& error,
+          const std::string& form, FormContext context, const std::string& error,
           json::value_t data_type = json::value_t::object) {
-  auto response = client.post_form(url, form, origin, cookie);
+  auto response = client.post_form(url, form, context, cookie);
   auto body = json::parse(response.body, nullptr, false);
   if (response.result == CURLE_OK && response.status == 200) {
-    const auto ticket = service_ticket(client, cookie, url, origin, body);
+    const auto ticket = service_ticket(client, cookie, url, context, body);
     if (!ticket.empty()) {
       response = client.post_form(url + (url.find('?') == std::string::npos ? "?" : "&") +
-          "ticket=" + client.escape(ticket), form, origin, cookie);
+          "ticket=" + client.escape(ticket), form, context, cookie);
       body = json::parse(response.body, nullptr, false);
     }
   }
@@ -242,7 +234,7 @@ std::string date_param(int64_t timestamp, std::chrono::days padding) {
 }
 
 int64_t identify(CurlClient& client, const std::string& cookie) {
-  const auto user = post(client, cookie, kCurrentUser, "", kStudentOrigin, "无法确认天学网会话");
+  const auto user = post(client, cookie, kCurrentUser, "", FormContext::StudentDesktop, "无法确认天学网会话");
   const auto uid = integer_field(user["data"], "uid");
   if (uid <= 0) throw UpstreamError(424, "无法识别天学网学生账号，请检查 Cookie");
   return uid;
@@ -282,7 +274,7 @@ void verify(CurlClient& client, const StudentSession& session) {
 json finished(CurlClient& client, const std::string& cookie, int64_t course_id) {
   const auto response = post(client, cookie, "https://studytask-api.up366.cn/client/student/all/course/finish/job/v2",
                              "courseId=" + std::to_string(course_id) + "&version=",
-                             "https://student.up366.cn", "读取天学网作业列表失败");
+                             FormContext::StudentDesktop, "读取天学网作业列表失败");
   require_list(response["data"], "finishedList");
   return response["data"]["finishedList"];
 }
@@ -305,7 +297,7 @@ StudentSession login_student(const std::string& username, const std::string& pas
   const auto timestamp = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::system_clock::now().time_since_epoch()).count();
   const auto prepared = login_response(client.post_form("https://sso.up366.cn/v1/tickets/restlogout",
-      "randomKey=" + std::to_string(timestamp), kStudentOrigin, "", true));
+      "randomKey=" + std::to_string(timestamp), FormContext::StudentWeb, "", true));
   if (upstream_result(prepared)["code"] != 0)
     throw UpstreamError(502, "无法初始化天学网登录，请稍后重试");
 
@@ -314,7 +306,7 @@ StudentSession login_student(const std::string& username, const std::string& pas
   const auto form = "username=" + client.escape(username) + "&password=" + proof +
       "&token=" + client.escape(captcha_token);
   const auto login = login_response(client.post_form("https://sso.up366.cn/v2/tickets-v3",
-      form, kStudentOrigin, "", true));
+      form, FormContext::StudentWeb, "", true));
   const auto code = upstream_result(login)["code"].get<int>();
   if (code == -27) throw UpstreamError(401, "天学网账号或密码有误");
   if (code == -29 || code == -31) throw UpstreamError(429, "天学网限制了登录次数，请稍后重试");
@@ -323,7 +315,7 @@ StudentSession login_student(const std::string& username, const std::string& pas
 
   auto cookie = client.take_student_cookie();
   if (cookie.empty()) throw UpstreamError(502, "天学网未返回可用的登录会话");
-  const auto user = post(client, cookie, kCurrentUser, "", kStudentOrigin, "无法确认天学网学生身份");
+  const auto user = post(client, cookie, kCurrentUser, "", FormContext::StudentWeb, "无法确认天学网学生身份");
   const auto uid = integer_field(user["data"], "uid");
   if (integer_field(user["data"], "utype") != 102 || uid <= 0)
     throw UpstreamError(403, "请使用天学网学生账号登录");
@@ -334,7 +326,7 @@ json list_courses(const StudentSession& session) {
   CurlClient client;
   verify(client, session);
   const auto response = post(client, session.cookie, "https://course-api.up366.cn/client/course/list-of-student/v2",
-                             "status=1&pager.pageSize=999", "https://student.up366.cn", "读取天学网课程失败");
+                             "status=1&pager.pageSize=999", FormContext::StudentDesktop, "读取天学网课程失败");
   require_list(response["data"], "list");
   json items = json::array();
   std::unordered_set<int64_t> seen;
@@ -387,9 +379,9 @@ json list_assignments(const StudentSession& session, int64_t course_id, int limi
     // Completion dates can differ from the dates used in the course catalog.
     constexpr auto padding = std::chrono::days{7};
     const auto catalog = post(client, session.cookie, "https://studytask-api.up366.cn/client/student/all/course/range/job",
-                              "courseId=" + course_param + "&beginTime=" + date_param(earliest, -padding) +
-                                  "&endTime=" + date_param(latest, padding),
-                              "https://student.up366.cn", "读取天学网作业标题失败", json::value_t::array);
+                              "beginTime=" + date_param(earliest, -padding) +
+                                  "&endTime=" + date_param(latest, padding) + "&courseId=" + course_param,
+                              FormContext::StudentDesktop, "读取天学网作业标题失败", json::value_t::array);
     for (const auto& item : catalog["data"]) {
       auto id = id_field(item, "jobId");
       auto title = text_field(item, "jobName");
@@ -423,7 +415,7 @@ json fetch_assignment(const StudentSession& session, int64_t course_id, const st
   const auto query = "courseId=" + course + "&studyTaskId=" + client.escape(task_id);
   const auto form = query + "&uid=" + std::to_string(session.uid) + "&batchId=&resetQuestionNo2=0";
   const auto report = post(client, session.cookie, "https://user-report-api.up366.cn/client/user/study-task/task-test/report-v2",
-                           form, "https://report1.up366.cn", "拉取天学网作业详情失败");
+                           form, FormContext::ReportWeb, "拉取天学网作业详情失败");
   auto payload = parse_report_v2(report, task_id, "",
       "https://report1.up366.cn/#/report1-html/studytask-student-general-pc?" + query);
   if (!payload) throw UpstreamError(422, "这份作业没有可导入的结构化试卷");
