@@ -29,6 +29,8 @@ frontend/
     api.js          # API 封装，使用本站会话 Cookie
     collector.js    # 一键书签 / Console 同步脚本生成器
     components/     # 手动导入与统计导出
+    liquid-glass/   # 液体玻璃设计系统的 tokens、样式与 WebGL 渲染器，原样引入
+    water.js        # 挂载水面，让水流向当前焦点
 deploy/
   up366-service.service
   up366-collector.service
@@ -54,7 +56,7 @@ sudo systemd-run --wait --pipe --collect --uid=ubuntu \
   /opt/up366/bin/up366-server --grant-admin site_admin
 ```
 
-重新登录后，从页面右上角进入「管理后台」。可以按用户名搜索和分页查看账号、查看绑定数量、授予或撤销管理员权限、停用或启用普通用户，以及撤销其他账号的所有登录会话。更改角色或停用账号会撤销该账号已有会话，启用后用户需重新登录。管理员不能通过管理后台操作自己的账号。停用其他管理员前需先撤销其管理员权限。
+重新登录后，从账号菜单进入「用户管理」。可以按用户名搜索和分页查看账号、查看绑定数量、授予或撤销管理员权限、停用或启用普通用户，以及撤销其他账号的所有登录会话。更改角色或停用账号会撤销该账号已有会话，启用后用户需重新登录。管理员不能通过管理后台操作自己的账号。停用其他管理员前需先撤销其管理员权限。
 
 ## API 概览
 - `POST /api/account/register, POST /api/account/login` — 用 username 和 password 注册或登录

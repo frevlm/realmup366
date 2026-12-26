@@ -1,0 +1,46 @@
+@import url("https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..600&family=Noto+Sans+SC:wght@400..600&display=swap");
+/* 液体玻璃 — shared classes. With LiquidGlass.mount() the stage gets .lg-gl and WebGL paints glass and liquid;
+   without WebGL2 the CSS look below stays as the fallback. */
+body { margin: 0; font: 400 var(--size-body)/24px var(--font-sans); text-autospace: normal; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
+code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+/* The stage is one body of water: shallow at the top left, deeper toward the bottom right */
+.lg-stage {
+  position: relative; min-height: 100vh; box-sizing: border-box; padding: var(--space-6);
+  display: grid; place-items: center; gap: var(--space-4);
+  background: linear-gradient(160deg, var(--bg), color-mix(in srgb, var(--liquid) 42%, var(--bg)));
+}
+
+/* WebGL mode: the canvas paints the stage, the glass and the liquid; DOM keeps the text and the hit targets */
+.lg-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; z-index: 0; pointer-events: none; }
+.lg-gl > :not(.lg-canvas) { position: relative; z-index: 1; }
+.lg-gl .lg-glass { background: none; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; }
+.lg-gl .lg-liquid { background: none; box-shadow: none; }
+
+/* Glass: rigid frame, frosted fill, 1px inner edge, top-left highlight */
+.lg-glass {
+  position: relative; isolation: isolate;
+  background: var(--glass-fill);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.3);
+  backdrop-filter: blur(var(--glass-blur)) saturate(1.3);
+  box-shadow: inset 0 0 0 1px var(--glass-edge), inset 1px 1px 0 var(--glass-highlight), var(--glass-shadow);
+  color: var(--text);
+  text-shadow: 0 1px 8px var(--glass-text-halo);
+}
+
+/* Liquid: a place where the glass is clear and the water shows; no outline, no fill of its own */
+.lg-liquid { background: var(--liquid-fill); border-radius: var(--radius-pill); }
+
+/* Text over clear water */
+.lg-wet { color: var(--liquid-on); text-shadow: none; }
+
+/* Controls */
+.lg-pill { height: 44px; padding: 0 var(--space-6); border-radius: var(--radius-control); font-size: var(--size-label); font-weight: 500; }
+.lg-cap { font-size: var(--size-small); line-height: 20px; color: var(--text-2); text-align: center; font-variant-numeric: tabular-nums; }
+.lg-icon { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+@media (prefers-reduced-motion: reduce) {
+  .lg-stage *, .lg-stage *::before { transition-duration: 0s !important; animation: none !important; }
+}
