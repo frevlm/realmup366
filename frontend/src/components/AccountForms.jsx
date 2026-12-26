@@ -70,7 +70,7 @@ export function Up366Form({ onSuccess, onAlternative, onCancel, uid }) {
         <div className="button-row">
           {challenging ? <button className="ghost" type="button" onClick={cancelChallenge}>取消验证</button> : (
             <>
-              <button className="lg-liquid btn-liquid" ref={flowTo} type="submit" disabled={pending}>
+              <button className="lg-liquid btn-liquid" ref={flowTo} type="submit" disabled={pending} aria-busy={pending}>
                 {pending ? '正在验证天学网账号…' : uid ? '验证并更新' : '验证并绑定'}
               </button>
               <button className="ghost" type="button" disabled={pending} onClick={onAlternative}>
@@ -124,7 +124,7 @@ export function AccountForm({ onLogin }) {
             placeholder={registering ? '至少 12 位' : undefined} />
           {error && <div className="assignment-error" role="alert">{error}</div>}
           <div className="button-row">
-            <button className="lg-liquid btn-liquid" ref={flowTo} type="submit" disabled={pending}>
+            <button className="lg-liquid btn-liquid" ref={flowTo} type="submit" disabled={pending} aria-busy={pending}>
               {pending ? '正在提交…' : registering ? '注册' : '登录'}
             </button>
             <button className="ghost" type="button" disabled={pending} onClick={() => {
@@ -172,7 +172,7 @@ export function BindForm({ uid, onCancel, onSuccess, onAlternative }) {
           autoComplete="off" spellCheck={false} maxLength={8192} required />
         {error && <div className="assignment-error" role="alert">{error}</div>}
         <div className="button-row">
-          <button className="lg-liquid btn-liquid" ref={flowTo} type="submit" disabled={pending}>
+          <button className="lg-liquid btn-liquid" ref={flowTo} type="submit" disabled={pending} aria-busy={pending}>
             {pending ? '正在验证…' : uid ? '验证并更新' : '验证并绑定'}
           </button>
           <button className="ghost" type="button" disabled={pending} onClick={onAlternative}>使用天学网账号</button>

@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { AccountForm, BindForm, Up366Form } from './components/AccountForms.jsx';
+import { IconButton, Menu } from './components/Controls.jsx';
 import { Picker } from './components/Picker.jsx';
 import { flowTo, mountWater } from './water.js';
 
 const PAGE_SIZE = 20;
+const FORMATS = { md: 'Markdown', html: 'HTML', json: 'JSON', tsv: 'TSV' };
 const HOME = 'home';
 const ADMIN = 'admin';
 
@@ -47,10 +49,10 @@ function Page({ title, meta, tools, hidden, children }) {
 function Pager({ offset, size, more, disabled, onChange }) {
   return (
     <div className="pager">
+      <IconButton icon="previous" label="上一页" disabled={disabled || offset === 0}
+        onClick={() => onChange(Math.max(0, offset - size))} />
       <span>第 {Math.floor(offset / size) + 1} 页</span>
-      <button className="ghost" disabled={disabled || offset === 0}
-        onClick={() => onChange(Math.max(0, offset - size))}>上一页</button>
-      <button className="ghost" disabled={disabled || !more} onClick={() => onChange(offset + size)}>下一页</button>
+      <IconButton icon="next" label="下一页" disabled={disabled || !more} onClick={() => onChange(offset + size)} />
     </div>
   );
 }
@@ -104,7 +106,7 @@ function CourseAssignments({ uid, course, onOpen, hidden }) {
       <>
         <Pager offset={offset} size={PAGE_SIZE} more={offset + PAGE_SIZE < total}
           disabled={!page?.data || pending !== null} onChange={setOffset} />
-        <button className="ghost" disabled={pending !== null} onClick={retryPage}>刷新</button>
+        <IconButton icon="refresh" label="刷新" disabled={pending !== null} onClick={retryPage} />
       </>
     )}>
       {!page && <p className="list-message" role="status">正在加载作业…</p>}
@@ -118,7 +120,8 @@ function CourseAssignments({ uid, course, onOpen, hidden }) {
             const timestamp = task.studyDate > 0 && task.studyDate < 1e12 ? task.studyDate * 1000 : task.studyDate;
             return (
               <li key={task.id}>
-                <button className="assignment-row" disabled={pending !== null} onClick={() => open(task.id)}>
+                <button className="assignment-row" disabled={pending !== null} aria-busy={pending === task.id}
+                  onClick={() => open(task.id)}>
                   <strong>{task.title}</strong>
                   <span>{pending === task.id ? '正在打开…' : dateLabel(timestamp)}</span>
                 </button>
@@ -163,6 +166,7 @@ function QuestionMedia({ media }) {
 function AssignmentDetail({ id, onBack }) {
   const [attempt, setAttempt] = useState(0);
   const [onlyWrong, setOnlyWrong] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [downloadError, setDownloadError] = useState('');
   const load = useCallback((signal) => api.getReport(id, signal), [id, attempt]);
   const result = useRequest(load);
@@ -174,10 +178,13 @@ function AssignmentDetail({ id, onBack }) {
   async function handleDownload(event) {
     event.preventDefault();
     setDownloadError('');
+    setExporting(true);
     try {
       await api.download(event.currentTarget.href);
     } catch (error) {
       setDownloadError(error.message);
+    } finally {
+      setExporting(false);
     }
   }
 
@@ -186,20 +193,16 @@ function AssignmentDetail({ id, onBack }) {
       meta={report && [scoreLabel(report), `${report.questionCount} 题`, `${report.wrongCount} 道错题`, report.tags].filter(Boolean).join(' · ')}
       tools={(
         <>
-          <button className="ghost" aria-label="返回作业列表" onClick={onBack}>←</button>
+          <IconButton icon="back" label="返回作业列表" onClick={onBack} />
           {report && (
             <>
               <Picker label="筛选作业题目" value={onlyWrong} onChange={setOnlyWrong}
                 items={[{ id: false, name: '全部题目' }, { id: true, name: '仅错题' }]} />
-              <div className="exports" role="group" aria-label="导出当前作业">
-                <span>导出</span>
-                {['md', 'html', 'json', 'tsv'].map((format) => (
-                  <a className="ghost" key={format} href={api.reportExportUrl(id, format, onlyWrong)} onClick={handleDownload}
-                    aria-label={`导出 ${format.toUpperCase()}`}>
-                    {format.toUpperCase()}
-                  </a>
+              <Menu label={exporting ? '正在导出…' : '导出'} busy={exporting}>
+                {Object.entries(FORMATS).map(([format, name]) => (
+                  <a className="ghost" key={format} href={api.reportExportUrl(id, format, onlyWrong)} onClick={handleDownload}>{name}</a>
                 ))}
-              </div>
+              </Menu>
             </>
           )}
           {downloadError && <p className="assignment-error" role="alert">{downloadError}</p>}
@@ -215,7 +218,7 @@ function AssignmentDetail({ id, onBack }) {
             <article className="question-item" key={question.id}>
               <h3>
                 {[question.number, question.kindLabel || question.type, scoreLabel(question)].filter(Boolean).join(' · ')}
-                {question.isWrong && <span className="q-badge wrong">错题</span>}
+                {question.isWrong && <span className="q-badge">错题</span>}
               </h3>
               {question.stem && <p className="question-text">{question.stem}</p>}
               <QuestionMedia media={question.media} />
