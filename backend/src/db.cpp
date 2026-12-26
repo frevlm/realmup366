@@ -140,6 +140,7 @@ void Database::migrate() {
       {"0006_accounts", kMigration0006Sql},
       {"0007_up366_login", kMigration0007Sql},
       {"0008_up366_bindings", kMigration0008Sql},
+      {"0009_account_admin", kMigration0009Sql},
   }});
 }
 
@@ -196,15 +197,18 @@ std::optional<AccountCredentials> Database::account_credentials(const std::strin
   return std::nullopt;
 }
 
-void Database::create_session(int64_t account_id, const std::string& token_hash) {
-  pg::conn c(pool_);
-  db::create_session(c, {.token_hash = token_hash, .account_id = account_id});
+bool Database::create_session(int64_t account_id, const std::string& token_hash) {
+  return pool_.transact([&](pg::conn& c) {
+    if (!db::lock_enabled_account(c, account_id)) return false;
+    db::create_session(c, {.token_hash = token_hash, .account_id = account_id});
+    return true;
+  });
 }
 
 std::optional<Account> Database::session_account(const std::string& token_hash) {
   pg::conn c(pool_);
   if (auto account = db::session_account(c, token_hash); account && account->username)
-    return Account{account->id, std::move(*account->username)};
+    return Account{account->id, std::move(*account->username), account->is_admin};
   return std::nullopt;
 }
 
@@ -216,6 +220,71 @@ void Database::delete_session(const std::string& token_hash) {
 void Database::delete_expired_sessions() {
   pg::conn c(pool_);
   db::delete_expired_sessions(c);
+}
+
+json Database::list_accounts(const std::string& search, int offset) {
+  constexpr int limit = 20;
+  pg::conn c(pool_);
+  auto rows = db::list_accounts(c, {.search = search, .limit = limit + 1, .offset = offset});
+  const bool has_more = rows.size() > limit;
+  if (has_more) rows.pop_back();
+  auto items = json::array();
+  for (const auto& row : rows) {
+    items.push_back({{"id", std::to_string(row.id)}, {"username", *row.username},
+                     {"isAdmin", row.is_admin}, {"disabled", row.disabled},
+                     {"bindingCount", row.binding_count}});
+  }
+  return {{"items", std::move(items)}, {"limit", limit}, {"hasMore", has_more}};
+}
+
+AccountChange Database::grant_admin(const std::string& username) {
+  return pool_.transact([&](pg::conn& c) {
+    const auto account = db::lock_account_by_username(c, username);
+    if (!account) return AccountChange::not_found;
+    if (account->disabled) return AccountChange::conflict;
+    if (!account->is_admin) {
+      db::update_account_admin(c, {.is_admin = true, .id = account->id});
+      db::delete_account_sessions(c, account->id);
+    }
+    return AccountChange::ok;
+  });
+}
+
+AccountChange Database::change_account(int64_t actor_id, const std::string& actor_token_hash,
+                                       int64_t target_id, AccountAction action) {
+  if (actor_id == target_id) return AccountChange::conflict;
+  return pool_.transact([&](pg::conn& c) {
+    // Lock both rows in ID order so concurrent administrators cannot demote each other.
+    const auto rows = db::lock_accounts_for_admin_action(c, {.actor_id = actor_id, .target_id = target_id});
+    const auto actor = db::session_account(c, actor_token_hash);
+    if (!actor || actor->id != actor_id || !actor->is_admin) return AccountChange::forbidden;
+    const auto target = std::ranges::find(rows, target_id, &db::lock_accounts_for_admin_action_row::id);
+    if (target == rows.end()) return AccountChange::not_found;
+
+    switch (action) {
+      case AccountAction::grant_admin:
+      case AccountAction::revoke_admin: {
+        const bool grant = action == AccountAction::grant_admin;
+        if (grant && target->disabled) return AccountChange::conflict;
+        if (target->is_admin == grant) return AccountChange::ok;
+        db::update_account_admin(c, {.is_admin = grant, .id = target_id});
+        break;
+      }
+      case AccountAction::disable:
+      case AccountAction::enable: {
+        const bool disable = action == AccountAction::disable;
+        if (disable && target->is_admin) return AccountChange::conflict;
+        if (target->disabled == disable) return AccountChange::ok;
+        db::update_account_disabled(c, {.disabled = disable, .id = target_id});
+        if (!disable) return AccountChange::ok;
+        break;
+      }
+      case AccountAction::revoke_sessions:
+        break;
+    }
+    db::delete_account_sessions(c, target_id);
+    return AccountChange::ok;
+  });
 }
 
 std::vector<int64_t> Database::bound_up366_uids(int64_t account_id) {

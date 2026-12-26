@@ -58,6 +58,9 @@ export const api = {
   login: (credentials) => post('/account/login', credentials),
   bindNativeUp366: (credentials, uid) => post(`/account/up366/bind${bindingQuery(uid)}`, credentials),
   logout: () => post('/account/logout'),
+  listUsers: (query, offset, signal) =>
+    request(`/admin/users?${new URLSearchParams({ q: query, offset })}`, { signal }),
+  manageUser: (id, action) => post(`/admin/users/${id}/action`, { action }),
   bindUp366: (cookie, uid) => post(`/account/up366${bindingQuery(uid)}`, { cookie }),
   getReport: (id, signal) => request(`/reports/${id}`, { signal }),
   listCourses: (uid, signal) => request(`/up366/courses${bindingQuery(uid)}`, { signal }),

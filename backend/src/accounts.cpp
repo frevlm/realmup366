@@ -1,6 +1,7 @@
 #include "accounts.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <vector>
 
 namespace up366 {
@@ -81,6 +82,44 @@ std::string string_field(const json& body, const char* name) {
   return it != body.end() && it->is_string() ? it->get<std::string>() : "";
 }
 
+std::string normalized_username(std::string username) {
+  for (char& c : username)
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  return username;
+}
+
+bool valid_username_chars(std::string_view username) {
+  return username.size() <= 32 &&
+      username.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") == std::string_view::npos;
+}
+
+template <class Int>
+std::optional<Int> parse_nonnegative(std::string_view text) {
+  Int value{};
+  const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+  if (error != std::errc{} || end != text.data() + text.size() || value < 0) return std::nullopt;
+  return value;
+}
+
+std::optional<AccountAction> parse_account_action(std::string_view action) {
+  if (action == "grant-admin") return AccountAction::grant_admin;
+  if (action == "revoke-admin") return AccountAction::revoke_admin;
+  if (action == "disable") return AccountAction::disable;
+  if (action == "enable") return AccountAction::enable;
+  if (action == "revoke-sessions") return AccountAction::revoke_sessions;
+  return std::nullopt;
+}
+
+bool require_admin(const std::optional<Account>& account, httplib::Response& response) {
+  if (!account)
+    respond(response, 401, {{"error", "请先登录本站账号"}, {"code", "session_required"}});
+  else if (!account->is_admin)
+    respond(response, 403, {{"error", "需要管理员权限"}});
+  else
+    return true;
+  return false;
+}
+
 bool valid_cookie(const std::string& cookie) {
   return !cookie.empty() && cookie.size() <= kMaxCookieSize && cookie.find('=') != std::string::npos &&
       std::all_of(cookie.begin(), cookie.end(), [](unsigned char c) { return c >= 0x20 && c < 0x7f; });
@@ -139,12 +178,9 @@ void Accounts::clear_attempts(const std::string& key) {
 
 void Accounts::credentials(const httplib::Request& request, httplib::Response& response, bool registering) {
   const auto body = json::parse(request.body, nullptr, false);
-  auto username = string_field(body, "username");
+  const auto username = normalized_username(string_field(body, "username"));
   const auto password = string_field(body, "password");
-  for (char& c : username)
-    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-  if (username.size() < 3 || username.size() > 32 ||
-      username.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos ||
+  if (username.size() < 3 || !valid_username_chars(username) ||
       password.size() < 12 || password.size() > 128)
     return respond(response, 400, {{"error", "用户名需为 3–32 位字母、数字或下划线，密码需为 12–128 字节"}});
 
@@ -164,8 +200,8 @@ void Accounts::credentials(const httplib::Request& request, httplib::Response& r
     const auto credentials = db_.account_credentials(username);
     const auto& stored = credentials ? credentials->password_hash : dummy_hash_;
     const bool valid = crypto_pwhash_str_verify(stored.c_str(), password.data(), password.size()) == 0;
-    if (!credentials || !valid) return respond(response, 401, {{"error", "用户名或密码有误"}});
-    db_.create_session(credentials->id, hash);
+    if (!credentials || !valid || !db_.create_session(credentials->id, hash))
+      return respond(response, 401, {{"error", "用户名或密码有误，或账号已停用"}});
   }
   clear_attempts(username);
   session_cookie(response, token);
@@ -211,7 +247,8 @@ void Accounts::save_binding(const httplib::Request& request, httplib::Response& 
 json Accounts::profile(const Account& account) {
   auto uids = json::array();
   for (const auto uid : db_.bound_up366_uids(account.id)) uids.push_back(std::to_string(uid));
-  return {{"username", account.username}, {"up366Uids", std::move(uids)}};
+  return {{"id", std::to_string(account.id)}, {"username", account.username},
+          {"isAdmin", account.is_admin}, {"up366Uids", std::move(uids)}};
 }
 
 int64_t Accounts::binding_uid(const Account& account, const httplib::Request& request) {
@@ -295,6 +332,38 @@ void Accounts::mount(httplib::Server& server) {
     if (!valid_cookie(cookie)) return respond(res, 400, {{"error", "请输入有效的天学网请求 Cookie"}});
     const auto uid = collector::current_student_uid(cookie);
     save_binding(req, res, *account, {uid, cookie});
+  }));
+  server.Get("/api/admin/users", [this](const auto& req, auto& res) {
+    handle(res, [&] {
+      if (!require_admin(authenticate(req), res)) return;
+      const auto search = normalized_username(req.get_param_value("q"));
+      const auto offset = req.has_param("offset")
+          ? parse_nonnegative<int>(req.get_param_value("offset")) : std::optional<int>(0);
+      if (!valid_username_chars(search) || !offset)
+        return respond(res, 400, {{"error", "搜索词或分页参数无效"}});
+      respond(res, 200, db_.list_accounts(search, *offset));
+    });
+  });
+  server.Post(R"(/api/admin/users/(\d+)/action)", write([this](const auto& req, auto& res) {
+    const auto account = authenticate(req);
+    if (!require_admin(account, res)) return;
+    const auto target_id = parse_nonnegative<int64_t>(req.matches[1].str());
+    const auto action = parse_account_action(string_field(json::parse(req.body, nullptr, false), "action"));
+    if (!target_id || *target_id == 0 || !action)
+      return respond(res, 400, {{"error", "用户 ID 或操作无效"}});
+    if (account->id == *target_id)
+      return respond(res, 409, {{"error", "不能通过管理页操作当前账号"}});
+
+    switch (db_.change_account(account->id, request_token_hash(req), *target_id, *action)) {
+      case AccountChange::not_found:
+        return respond(res, 404, {{"error", "用户不存在"}});
+      case AccountChange::forbidden:
+        return respond(res, 403, {{"error", "管理员权限已失效，请刷新页面"}});
+      case AccountChange::conflict:
+        return respond(res, 409, {{"error", "请先启用该账号或撤销其管理员权限，再进行此操作"}});
+      case AccountChange::ok:
+        return respond(res, 200, {{"ok", true}});
+    }
   }));
 }
 

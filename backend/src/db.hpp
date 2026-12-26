@@ -30,12 +30,16 @@ struct HealthStats {
 struct Account {
   int64_t id;
   std::string username;
+  bool is_admin;
 };
 
 struct AccountCredentials {
   int64_t id;
   std::string password_hash;
 };
+
+enum class AccountAction { grant_admin, revoke_admin, disable, enable, revoke_sessions };
+enum class AccountChange { ok, not_found, forbidden, conflict };
 
 class Database {
 public:
@@ -54,10 +58,14 @@ public:
   bool create_account(const std::string& username, const std::string& password_hash,
                       const std::string& token_hash);
   std::optional<AccountCredentials> account_credentials(const std::string& username);
-  void create_session(int64_t account_id, const std::string& token_hash);
+  bool create_session(int64_t account_id, const std::string& token_hash);
   std::optional<Account> session_account(const std::string& token_hash);
   void delete_session(const std::string& token_hash);
   void delete_expired_sessions();
+  json list_accounts(const std::string& search, int offset);
+  AccountChange grant_admin(const std::string& username);
+  AccountChange change_account(int64_t actor_id, const std::string& actor_token_hash,
+                               int64_t target_id, AccountAction action);
   std::vector<int64_t> bound_up366_uids(int64_t account_id);
   std::optional<std::string> bound_cookie(int64_t account_id, int64_t uid);
   bool upsert_up366_binding(int64_t account_id, int64_t uid, const std::string& encrypted_cookie);

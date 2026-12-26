@@ -254,13 +254,117 @@ function AssignmentDetail({ id, onBack }) {
   );
 }
 
-function Workspace({ account, onAccount, onLogout }) {
+function UserAdmin({ currentId }) {
+  const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
+  const [offset, setOffset] = useState(0);
+  const [revision, setRevision] = useState(0);
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState(null);
+  const load = useCallback((signal) => api.listUsers(query, offset, signal), [query, offset, revision]);
+  const result = useRequest(load);
+
+  function submit(event) {
+    event.preventDefault();
+    setQuery(search.trim());
+    setOffset(0);
+    setMessage(null);
+    setRevision((value) => value + 1);
+  }
+
+  async function act(user, action, label, note) {
+    if (!window.confirm(`确定对「${user.username}」执行“${label}”？${note || ''}`)) return;
+    setPending(true);
+    setMessage(null);
+    try {
+      await api.manageUser(user.id, action);
+      setMessage({ text: `${user.username}：${label}成功` });
+      setRevision((value) => value + 1);
+    } catch (error) {
+      setMessage({ text: error.message, error: true });
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const page = result?.data;
+  return (
+    <section className="card user-admin" aria-labelledby="user-admin-title">
+      <h2 id="user-admin-title">用户管理</h2>
+      <form className="assignment-toolbar" onSubmit={submit} role="search">
+        <label htmlFor="user-search">用户名</label>
+        <input id="user-search" className="field-input" type="search" maxLength={32}
+          value={search} onChange={(event) => setSearch(event.target.value)} disabled={pending} />
+        <button className="btn btn-primary" disabled={pending}>搜索</button>
+      </form>
+      {message && <p className={message.error ? 'assignment-error' : 'assignment-meta'}
+        role={message.error ? 'alert' : 'status'}>{message.text}</p>}
+      {!result && <p className="list-message" role="status">正在加载用户…</p>}
+      {result?.error && <Failure message={result.error} onRetry={() => setRevision((value) => value + 1)} />}
+      {page && (
+        <>
+          {page.items.length === 0 && <p className="list-message">当前页没有匹配的用户</p>}
+          {page.items.length > 0 && (
+            <ul className="assignment-list">
+              {page.items.map((user) => (
+                <li className="assignment-row" key={user.id}>
+                  <div>
+                    <strong>{user.username}</strong>{user.id === currentId && <span>（当前账号）</span>}
+                    <div className="assignment-meta">
+                      {user.isAdmin ? '管理员' : '普通用户'} · {user.disabled ? '已停用' : '已启用'}
+                      {' · '}{user.bindingCount} 个天学网绑定
+                    </div>
+                  </div>
+                  {user.id !== currentId && (
+                    <div className="button-row">
+                      {!user.disabled && (
+                        <button className="btn btn-sm" disabled={pending}
+                          onClick={() => act(user, user.isAdmin ? 'revoke-admin' : 'grant-admin',
+                            user.isAdmin ? '撤销管理员' : '设为管理员', '该账号需要重新登录。')}>
+                          {user.isAdmin ? '撤销管理员' : '设为管理员'}
+                        </button>
+                      )}
+                      {!user.isAdmin && (
+                        <button className={`btn btn-sm${user.disabled ? '' : ' btn-danger'}`} disabled={pending}
+                          onClick={() => act(user, user.disabled ? 'enable' : 'disable',
+                            user.disabled ? '启用账号' : '停用账号', user.disabled ? '' : '该账号的现有会话将失效。')}>
+                          {user.disabled ? '启用账号' : '停用账号'}
+                        </button>
+                      )}
+                      {!user.disabled && (
+                        <button className="btn btn-sm" disabled={pending}
+                          onClick={() => act(user, 'revoke-sessions', '撤销所有会话', '该账号需要重新登录。')}>
+                          撤销所有会话
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {(offset > 0 || page.hasMore) && (
+            <footer className="assignment-pagination">
+              <span>第 {Math.floor(offset / page.limit) + 1} 页</span>
+              <div className="button-row">
+                <button className="btn" disabled={pending || offset === 0}
+                  onClick={() => setOffset(Math.max(0, offset - page.limit))}>上一页</button>
+                <button className="btn" disabled={pending || !page.hasMore}
+                  onClick={() => setOffset(offset + page.limit)}>下一页</button>
+              </div>
+            </footer>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function AssignmentsWorkspace({ account, onAccount }) {
   const [selectedUid, setSelectedUid] = useState(null);
   const [reportId, setReportId] = useState(null);
   const [binding, setBinding] = useState(null);
   const [manualBinding, setManualBinding] = useState(false);
-  const [loggingOut, setLoggingOut] = useState(false);
-  const [error, setError] = useState('');
   const uid = selectedUid ?? account.up366Uids[0];
   const editing = !uid || binding !== null;
   const refreshUid = binding?.uid;
@@ -268,18 +372,6 @@ function Workspace({ account, onAccount, onLogout }) {
   function openReport(id) {
     setReportId(id);
     window.scrollTo(0, 0);
-  }
-
-  async function logout() {
-    setLoggingOut(true);
-    setError('');
-    try {
-      await api.logout();
-      onLogout();
-    } catch (failure) {
-      setError(failure.message);
-      setLoggingOut(false);
-    }
   }
 
   function closeBinding() {
@@ -296,16 +388,6 @@ function Workspace({ account, onAccount, onLogout }) {
 
   return (
     <>
-      <header className="assignment-header">
-        <div>
-          <h1>作业中心</h1>
-          <p>{account.username}</p>
-        </div>
-        <div className="button-row">
-          <button className="btn" disabled={loggingOut} onClick={logout}>退出登录</button>
-        </div>
-      </header>
-      {error && <p className="assignment-error" role="alert">{error}</p>}
       {!editing && (
         <div className="assignment-toolbar">
           <label htmlFor="active-up366-account">天学网账号</label>
@@ -331,6 +413,48 @@ function Workspace({ account, onAccount, onLogout }) {
           {reportId !== null && <AssignmentDetail key={reportId} id={reportId} onBack={() => setReportId(null)} />}
         </>
       )}
+    </>
+  );
+}
+
+function Workspace({ account, onAccount, onLogout }) {
+  const [admin, setAdmin] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [error, setError] = useState('');
+  const showAdmin = account.isAdmin && admin;
+
+  async function logout() {
+    setLoggingOut(true);
+    setError('');
+    try {
+      await api.logout();
+      onLogout();
+    } catch (failure) {
+      setError(failure.message);
+      setLoggingOut(false);
+    }
+  }
+
+  return (
+    <>
+      <header className="assignment-header">
+        <div>
+          <h1>{showAdmin ? '管理后台' : '作业中心'}</h1>
+          <p>{account.username}</p>
+        </div>
+        <div className="button-row">
+          {account.isAdmin && (
+            <button className="btn" disabled={loggingOut} onClick={() => setAdmin(!showAdmin)}>
+              {showAdmin ? '返回作业中心' : '管理后台'}
+            </button>
+          )}
+          <button className="btn" disabled={loggingOut} onClick={logout}>退出登录</button>
+        </div>
+      </header>
+      {error && <p className="assignment-error" role="alert">{error}</p>}
+      {showAdmin
+        ? <UserAdmin currentId={account.id} />
+        : <AssignmentsWorkspace account={account} onAccount={onAccount} />}
     </>
   );
 }

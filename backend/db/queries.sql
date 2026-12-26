@@ -193,11 +193,39 @@ SELECT id, password_hash FROM app_accounts WHERE username = :username;
 -- name: create_session :exec
 INSERT INTO app_sessions (token_hash, account_id) VALUES (:token_hash, :account_id);
 
+-- name: lock_enabled_account :opt
+SELECT id FROM app_accounts WHERE id = :id AND NOT disabled FOR UPDATE;
+
 -- name: session_account :opt
-SELECT a.id, a.username
+SELECT a.id, a.username, a.is_admin
 FROM app_sessions s
 JOIN app_accounts a ON a.id = s.account_id
-WHERE s.token_hash = :token_hash AND s.expires_at > now() AND a.username IS NOT NULL;
+WHERE s.token_hash = :token_hash AND s.expires_at > now() AND a.username IS NOT NULL AND NOT a.disabled;
+
+-- name: list_accounts :many
+SELECT a.id, a.username, a.is_admin, a.disabled,
+       (SELECT count(*) FROM up366_bindings b WHERE b.account_id = a.id) AS "binding_count!"
+FROM app_accounts a
+WHERE a.username IS NOT NULL AND strpos(a.username, :search::text) > 0
+ORDER BY a.id DESC
+LIMIT :limit OFFSET :offset;
+
+-- name: lock_account_by_username :opt
+SELECT id, is_admin, disabled FROM app_accounts WHERE username = :username FOR UPDATE;
+
+-- name: lock_accounts_for_admin_action :many
+SELECT id, is_admin, disabled FROM app_accounts
+WHERE id IN (:actor_id, :target_id) AND username IS NOT NULL
+ORDER BY id FOR UPDATE;
+
+-- name: update_account_admin :exec
+UPDATE app_accounts SET is_admin = :is_admin WHERE id = :id;
+
+-- name: update_account_disabled :exec
+UPDATE app_accounts SET disabled = :disabled WHERE id = :id;
+
+-- name: delete_account_sessions :exec
+DELETE FROM app_sessions WHERE account_id = :account_id;
 
 -- name: bound_up366_uids :many
 SELECT up366_uid FROM up366_bindings WHERE account_id = :account_id ORDER BY up366_uid;

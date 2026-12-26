@@ -8,7 +8,7 @@
 - **按需拉取**：后端通过 libcurl 查询已完成作业和拉取所选作业详情，部署流程关闭旧的小时级采集定时器
 
 ## `frevlm/libpg` 特性
-- **`pg::migrate`**：启动时自动执行迁移（含 `0008_up366_bindings.sql`），通过 advisory lock 与 SHA-256 校验记账于 `libpg.migrations`
+- **`pg::migrate`**：启动时自动执行数据库迁移，通过 advisory lock 与 SHA-256 校验记账于 `libpg.migrations`
 - **`pg_tablegen`**：CI 针对真实 PostgreSQL 18 生成强类型 `db_tables.hpp` / `db_queries.hpp`，配合零手写 SQL 护栏校验 `backend/src/db.cpp`
 - **`pg::pool` + `pool::transact`**：连接池与事务重试，连接池状态通过 `/api/health` 与 `/api/overview` 暴露
 - **`pg::insert_all`**：导入报告时通过二进制 `COPY` 批量写入题目
@@ -44,10 +44,22 @@ deploy/
 
 升级时会迁移已有本站账号的绑定并撤销已绑定账号的旧会话，用户需要重新登录本站。曾在预览中仅使用天学网登录的用户，需要注册本站账号后重新绑定。
 
+## 管理员
+
+升级后，已有本站账号默认是普通用户。先注册并确认管理员账号可以正常登录，再在服务器上通过 `UP366_PG_DSN` 指向本站数据库，运行 `up366-server --grant-admin 用户名`。使用仓库的 systemd 部署时可以运行以下命令，将 `site_admin` 换成自己的本站用户名。
+
+```bash
+sudo systemd-run --wait --pipe --collect --uid=ubuntu \
+  --property=EnvironmentFile=/opt/up366/env \
+  /opt/up366/bin/up366-server --grant-admin site_admin
+```
+
+重新登录后，从页面右上角进入「管理后台」。可以按用户名搜索和分页查看账号、查看绑定数量、授予或撤销管理员权限、停用或启用普通用户，以及撤销其他账号的所有登录会话。更改角色或停用账号会撤销该账号已有会话，启用后用户需重新登录。管理员不能通过管理后台操作自己的账号。停用其他管理员前需先撤销其管理员权限。
+
 ## API 概览
 - `POST /api/account/register, POST /api/account/login` — 用 username 和 password 注册或登录
 - `POST /api/account/up366/bind` — 登录本站后，用天学网账号、密码和滑块验证 token 添加绑定。有 `up366Uid` 查询参数时只更新对应绑定。
-- `GET  /api/account` — 返回当前用户名与已绑定的 `up366Uids`
+- `GET  /api/account` — 返回当前账号的 `id`、`username`、`isAdmin` 和 `up366Uids`
 - `POST /api/account/up366` — 登录本站后，用天学网 Cookie 添加绑定或按 `up366Uid` 更新会话
 - `POST /api/account/logout` — 注销本站会话
 - `GET  /api/health` — 运行状态，认证后返回连接池与 writeback 指标
@@ -70,6 +82,8 @@ deploy/
 - `GET  /api/exports/formatted?format=json|md|html|tsv&kind=&wrong=0|1&q=` — 导出所有符合筛选条件的题目
 - `GET  /api/exports/wrong-book?format=md|html|tsv` — 下载错题总集
 - `GET  /api/exports/file/:name` — 下载自动产出文件（带路径穿越校验）
+- `GET  /api/admin/users?q=&offset=` — 管理员按用户名查找本站账号，每页 20 个
+- `POST /api/admin/users/:id/action` — 管理员提交 JSON 字段 `action`，支持 `grant-admin`、`revoke-admin`、`disable`、`enable`、`revoke-sessions`
 - `POST /api/admin/flush` — 刷新 `pg::writeback` 缓存
 - `POST /api/admin/reformat` — 重新格式化全部题目并重建导出文件
 
@@ -93,9 +107,9 @@ GitHub Secrets：`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`，以及可选
 
 ## 鉴权与上线
 
-本站会话使用 `Secure`、`HttpOnly` Cookie，7 天后过期。登录、绑定、注销及按需导入的 POST 接口需要请求头 `X-UP366-Request: 1`。天学网密码只用于本次登录请求，天学网签发的 Cookie 加密保存在数据库中。
+本站会话使用 `Secure`、`HttpOnly` Cookie，7 天后过期。登录、绑定、注销、按需导入及用户管理的 POST 接口需要请求头 `X-UP366-Request: 1`。用户管理接口需要管理员的本站会话。天学网密码只用于本次登录请求，天学网签发的 Cookie 加密保存在数据库中。
 
-旧版手动导入、管理和批量导出接口继续使用 `X-API-Key` 或 `Authorization: Bearer <key>`。旧报告由这些接口管理。普通登录用户可查看和导出自己按需拉取的单份报告。`/api/health` 可匿名探活，详细统计需要管理密钥。
+旧版手动导入、维护和批量导出接口使用 `X-API-Key` 或 `Authorization: Bearer <key>`。旧报告由这些接口管理。本站登录用户可查看和导出自己按需拉取的单份报告。`/api/health` 可匿名探活，详细统计需要管理密钥。
 
 服务端需要 PostgreSQL、libcurl、libsodium 和 OpenSSL。Ubuntu 24.04 的运行包为 `libcurl4t64`、`libsodium23` 和 `libssl3t64`。部署时继续从 `/opt/up366/env` 读取 `UP366_PG_DSN` 和 `UP366_API_KEY`。GitHub Actions 首次部署会生成 `/opt/up366/account.env`，并以 `0600` 权限保存 32 字节加密密钥。手动部署时使用 `openssl rand -hex 32` 生成 `UP366_COOKIE_KEY` 并保存到该文件。升级和恢复数据库时使用同一把密钥。
 

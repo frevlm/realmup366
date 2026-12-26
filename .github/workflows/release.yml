@@ -53,7 +53,7 @@ jobs:
           cmake --build /tmp/libpg-build --target pg_tablegen -j "$(nproc)"
 
           mkdir -p backend/src/generated
-          cat backend/db/schema.sql backend/db/0002_system_stats.sql backend/db/0003_sync_progress.sql backend/db/0004_hardening.sql backend/db/0005_assignment_cache.sql backend/db/0006_accounts.sql backend/db/0007_up366_login.sql backend/db/0008_up366_bindings.sql > /tmp/full_schema.sql
+          cat backend/db/schema.sql backend/db/0*.sql > /tmp/full_schema.sql
           /tmp/libpg-build/pg_tablegen "$CI_PG_DSN" /tmp/full_schema.sql backend/src/generated/db_tables.hpp \
             --namespace db \
             --queries backend/db/queries.sql \
@@ -83,7 +83,7 @@ jobs:
           UP366_HOST=127.0.0.1 UP366_PORT=18366 UP366_PG_DSN="$CI_PG_DSN" UP366_STATIC_DIR=/tmp UP366_EXPORT_DIR=/tmp/up366_exports \
             ./backend/build/up366-server &
           PID=$!
-          trap "kill $PID 2>/dev/null || true; wait $PID 2>/dev/null || true; rm -rf /tmp/up366_exports; rm -f /tmp/up366-ci-{alice,bob,old}.cookies" EXIT
+          trap "kill $PID 2>/dev/null || true; wait $PID 2>/dev/null || true; rm -rf /tmp/up366_exports; rm -f /tmp/up366-ci-{alice,bob,old,admin}.cookies" EXIT
 
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:18366/api/health >/dev/null; then break; fi
@@ -116,7 +116,7 @@ jobs:
           alice=/tmp/up366-ci-alice.cookies
           bob=/tmp/up366-ci-bob.cookies
           alice_json='{"username":"ci_alice","password":"ci-alice-password"}'
-          bob_json='{"username":"ci_bob","password":"ci-bob-password"}'
+          bob_json='{"username":"ci_bob","password":"ci-bob-password","isAdmin":true}'
           status() { curl -sS -o /dev/null -w '%{http_code}' "$@"; }
 
           test "$(status -X POST -d "$alice_json" "$base/account/register")" = 403
@@ -133,6 +133,45 @@ jobs:
           test "$(status -X POST -d '{}' "$base/account/up366/bind")" = 403
           test "$(status "${write[@]}" -d '{}' "$base/account/up366/bind")" = 401
           test "$(status -b "$alice" "${write[@]}" -d "$alice_json" "$base/account/up366/bind")" = 400
+
+          # Exercise bootstrap, server-side role checks and account/session changes.
+          admin=/tmp/up366-ci-admin.cookies
+          admin_json='{"username":"ci_admin","password":"ci-admin-password"}'
+          test "$(status "$base/admin/users")" = 401
+          test "$(status -H "X-API-Key: $UP366_API_KEY" "$base/admin/users")" = 401
+          test "$(status -b "$bob" "$base/admin/users")" = 403
+          test "$(status -c "$admin" "${write[@]}" -d "$admin_json" "$base/account/register")" = 201
+          UP366_PG_DSN="$CI_PG_DSN" ./backend/build/up366-server --grant-admin ci_admin
+          test "$(status -b "$admin" "$base/account")" = 401
+          curl -fsS -c "$admin" "${write[@]}" -d "$admin_json" "$base/account/login" >/dev/null
+          admin_id=$(curl -fsS -b "$admin" "$base/account" |
+            python3 -c 'import json,sys; item=json.load(sys.stdin); assert item["isAdmin"] is True; print(item["id"])')
+          bob_id=$(curl -fsS -b "$admin" "$base/admin/users?q=CI_BOB&offset=0" |
+            python3 -c 'import json,sys; page=json.load(sys.stdin); item,=page["items"]; assert item == {"id":item["id"],"username":"ci_bob","isAdmin":False,"disabled":False,"bindingCount":0}; print(item["id"])')
+          bob_action="$base/admin/users/$bob_id/action"
+          revoke='{"action":"revoke-sessions"}'
+          test "$(status -b "$bob" "${write[@]}" -d "$revoke" "$bob_action")" = 403
+          test "$(status -b "$admin" -d "$revoke" "$bob_action")" = 403
+          test "$(status -b "$admin" "${write[@]}" -d '{"action":"disable"}' "$base/admin/users/$admin_id/action")" = 409
+          test "$(status -b "$admin" "${write[@]}" -d "$revoke" "$base/admin/users/999999999999999999999/action")" = 400
+          test "$(status -b "$admin" "${write[@]}" -d '{"action":"grant-admin"}' "$bob_action")" = 200
+          test "$(status -b "$bob" "$base/account")" = 401
+          curl -fsS -c "$bob" "${write[@]}" -d "$bob_json" "$base/account/login" >/dev/null
+          test "$(status -b "$bob" "$base/admin/users")" = 200
+          test "$(status -b "$admin" "${write[@]}" -d '{"action":"disable"}' "$bob_action")" = 409
+          test "$(status -b "$admin" "${write[@]}" -d '{"action":"revoke-admin"}' "$bob_action")" = 200
+          test "$(status -b "$bob" "$base/admin/users")" = 401
+          curl -fsS -c "$bob" "${write[@]}" -d "$bob_json" "$base/account/login" >/dev/null
+          test "$(status -b "$bob" "$base/admin/users")" = 403
+          test "$(status -b "$admin" "${write[@]}" -d "$revoke" "$bob_action")" = 200
+          test "$(status -b "$bob" "$base/account")" = 401
+          curl -fsS -c "$bob" "${write[@]}" -d "$bob_json" "$base/account/login" >/dev/null
+          test "$(status -b "$admin" "${write[@]}" -d '{"action":"disable"}' "$bob_action")" = 200
+          test "$(status -b "$bob" "$base/account")" = 401
+          test "$(status "${write[@]}" -d "$bob_json" "$base/account/login")" = 401
+          test "$(status -b "$admin" "${write[@]}" -d '{"action":"enable"}' "$bob_action")" = 200
+          test "$(status -b "$bob" "$base/account")" = 401
+          curl -fsS -c "$bob" "${write[@]}" -d "$bob_json" "$base/account/login" >/dev/null
 
           # Seed already-bound accounts and cached reports without calling live UP366.
           psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 <<'SQL'
@@ -161,6 +200,7 @@ jobs:
           curl -fsS -b "$alice" "$base/reports/$ALICE_ID" | grep -q '"title":"ci_alice_601"'
           curl -fsS -b "$bob" "$base/reports/$BOB_ID/export?format=json" | grep -q '"title": "ci_bob_603"'
           test "$(status -b "$bob" "$base/reports/$ALICE_ID")" = 404
+          test "$(status -b "$admin" "$base/reports/$ALICE_ID")" = 404
           test "$(status -b "$alice" "$base/reports/$BOB_ID/export")" = 404
           test "$(status -b "$alice" "$base/reports")" = 401
           test "$(status -b "$alice" "$base/exports/formatted")" = 401
@@ -178,7 +218,7 @@ jobs:
           curl -fsS -b "$alice" "$base/account" | grep -q '"username":"ci_alice"'
           psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c "UPDATE app_sessions SET expires_at = now()"
           test "$(status -b "$alice" "$base/account")" = 401
-          psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c "DELETE FROM app_accounts WHERE username IN ('ci_alice', 'ci_bob')"
+          psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c "DELETE FROM app_accounts WHERE username IN ('ci_alice', 'ci_bob', 'ci_admin')"
 
           # Invalid ID -> 400 and path traversal -> 404
           BAD_ID_CODE=$(api_curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18366/api/reports/99999999999999999999999")

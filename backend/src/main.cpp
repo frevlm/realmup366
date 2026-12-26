@@ -205,7 +205,33 @@ void run_guarded(httplib::Response& r, F&& fn) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 3 && std::string_view(argv[1]) == "--grant-admin") {
+    const auto dsn = env_s("UP366_PG_DSN");
+    if (dsn.empty()) {
+      std::cerr << "UP366_PG_DSN is required\n";
+      return 1;
+    }
+    try {
+      up366::Database db(dsn);
+      db.migrate();
+      const auto username = lower_ascii(argv[2]);
+      const auto result = db.grant_admin(username);
+      if (result == up366::AccountChange::ok) {
+        std::cout << "Administrator access enabled for " << username << '\n';
+        return 0;
+      }
+      std::cerr << "The account must already exist and be enabled\n";
+    } catch (const std::exception&) {
+      std::cerr << "Could not grant administrator access. Check UP366_PG_DSN and database availability.\n";
+    }
+    return 1;
+  }
+  if (argc != 1) {
+    std::cerr << "Usage: up366-server [--grant-admin USERNAME]\n";
+    return 1;
+  }
+
   std::string host = env_s("UP366_HOST", "127.0.0.1");
   auto port_opt = parse_int(env_s("UP366_PORT", "18366"));
   if (!port_opt || *port_opt < 1 || *port_opt > 65535) {
