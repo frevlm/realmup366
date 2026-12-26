@@ -141,6 +141,7 @@ void Database::migrate() {
       {"0007_up366_login", kMigration0007Sql},
       {"0008_up366_bindings", kMigration0008Sql},
       {"0009_account_admin", kMigration0009Sql},
+      {"0010_up366_users", kMigration0010Sql},
   }});
 }
 

@@ -126,6 +126,7 @@ jobs:
           test "$(status "${write[@]}" -d "$alice_json" "$base/account/register")" = 409
           test "$(status "${write[@]}" -d '{"username":"ci_alice","password":"incorrect-password"}' "$base/account/login")" = 401
           curl -fsS -b "$alice" "$base/account" | grep -Fq '"up366Uids":[]'
+          test "$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM up366_users')" = 0
           test "$(status -b "$alice" "$base/up366/courses")" = 409
           test "$(status -H "X-API-Key: $UP366_API_KEY" "$base/up366/courses")" = 401
           test "$(status -b "$alice" "${write[@]}" -d '{"cookie":"bad"}' "$base/account/up366")" = 400
@@ -185,6 +186,7 @@ jobs:
           FROM up366_bindings b JOIN app_accounts a ON a.id = b.account_id
           WHERE a.username IN ('ci_alice', 'ci_bob');
           SQL
+          test "$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM up366_users WHERE up366_uid IN (601, 602, 603)')" = 3
           ALICE_ID=$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c "SELECT id FROM reports WHERE title = 'ci_alice_601'")
           ALICE_SECOND_ID=$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c "SELECT id FROM reports WHERE title = 'ci_alice_602'")
           BOB_ID=$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c "SELECT id FROM reports WHERE title = 'ci_bob_603'")

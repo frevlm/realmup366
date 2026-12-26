@@ -366,8 +366,6 @@ function AssignmentsWorkspace({ account, onAccount }) {
   const [binding, setBinding] = useState(null);
   const [manualBinding, setManualBinding] = useState(false);
   const uid = selectedUid ?? account.up366Uids[0];
-  const editing = !uid || binding !== null;
-  const refreshUid = binding?.uid;
 
   function openReport(id) {
     setReportId(id);
@@ -386,33 +384,39 @@ function AssignmentsWorkspace({ account, onAccount }) {
     closeBinding();
   }
 
+  if (binding) {
+    return manualBinding
+      ? <BindForm uid={binding.uid} onCancel={closeBinding} onBound={finishBinding}
+          onAlternative={() => setManualBinding(false)} />
+      : <Up366Form uid={binding.uid} onSuccess={finishBinding} onCancel={closeBinding}
+          onAlternative={() => setManualBinding(true)} />;
+  }
+
+  if (!uid) {
+    return (
+      <section className="card account-card" aria-labelledby="up366-unbound-title">
+        <h2 id="up366-unbound-title">尚未绑定天学网账号</h2>
+        <p>绑定是可选的。需要查看天学网作业时，可以随时添加账号。</p>
+        <button className="btn btn-primary" onClick={() => setBinding({})}>绑定天学网账号</button>
+      </section>
+    );
+  }
+
   return (
     <>
-      {!editing && (
-        <div className="assignment-toolbar">
-          <label htmlFor="active-up366-account">天学网账号</label>
-          <select id="active-up366-account" className="field-input" value={uid} onChange={(event) => {
-            setSelectedUid(event.target.value);
-            setReportId(null);
-          }}>
-            {account.up366Uids.map((value) => <option key={value} value={value}>UID {value}</option>)}
-          </select>
-          <button className="btn" onClick={() => setBinding({ uid })}>更新会话</button>
-          <button className="btn" onClick={() => setBinding({})}>绑定其他账号</button>
-        </div>
-      )}
-      {editing ? (
-        manualBinding
-          ? <BindForm uid={refreshUid} onCancel={uid ? closeBinding : undefined} onBound={finishBinding}
-              onAlternative={() => setManualBinding(false)} />
-          : <Up366Form uid={refreshUid} onSuccess={finishBinding}
-              onCancel={uid ? closeBinding : undefined} onAlternative={() => setManualBinding(true)} />
-      ) : (
-        <>
-          <div hidden={reportId !== null}><UpstreamAssignments key={uid} uid={uid} onOpen={openReport} /></div>
-          {reportId !== null && <AssignmentDetail key={reportId} id={reportId} onBack={() => setReportId(null)} />}
-        </>
-      )}
+      <div className="assignment-toolbar">
+        <label htmlFor="active-up366-account">天学网账号</label>
+        <select id="active-up366-account" className="field-input" value={uid} onChange={(event) => {
+          setSelectedUid(event.target.value);
+          setReportId(null);
+        }}>
+          {account.up366Uids.map((value) => <option key={value} value={value}>UID {value}</option>)}
+        </select>
+        <button className="btn" onClick={() => setBinding({ uid })}>更新会话</button>
+        <button className="btn" onClick={() => setBinding({})}>绑定其他账号</button>
+      </div>
+      <div hidden={reportId !== null}><UpstreamAssignments key={uid} uid={uid} onOpen={openReport} /></div>
+      {reportId !== null && <AssignmentDetail key={reportId} id={reportId} onBack={() => setReportId(null)} />}
     </>
   );
 }
