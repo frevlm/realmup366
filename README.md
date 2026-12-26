@@ -29,6 +29,8 @@ frontend/
     api.js          # API 封装，使用本站会话 Cookie
     collector.js    # 一键书签 / Console 同步脚本生成器
     components/     # 手动导入与统计导出
+    liquid-glass/   # 液体玻璃设计系统的 tokens、样式与 WebGL 渲染器，原样引入
+    water.js        # 挂载水面，让水流向当前焦点
 deploy/
   up366-service.service
   up366-collector.service

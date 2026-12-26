@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { up366Captcha } from '../up366Captcha.js';
+import { flowTo } from '../water.js';
 
 export function Up366Form({ onSuccess, onAlternative, onCancel, uid }) {
   const [challenging, setChallenging] = useState(false);
@@ -54,7 +55,7 @@ export function Up366Form({ onSuccess, onAlternative, onCancel, uid }) {
   }
 
   return (
-    <section className="card account-card">
+    <section className="lg-glass account-card">
       <h2>{uid ? `更新天学网会话（UID ${uid}）` : '绑定天学网账号'}</h2>
       <form className="account-form" onSubmit={submit}>
         <label htmlFor="up366-username">天学网账号或手机号</label>
@@ -67,15 +68,15 @@ export function Up366Form({ onSuccess, onAlternative, onCancel, uid }) {
           srcDoc={up366Captcha} sandbox="allow-scripts" />}
         {error && <div className="assignment-error" role="alert">{error}</div>}
         <div className="button-row">
-          {challenging ? <button className="btn" type="button" onClick={cancelChallenge}>取消验证</button> : (
+          {challenging ? <button className="ghost" type="button" onClick={cancelChallenge}>取消验证</button> : (
             <>
-              <button className="btn btn-primary" type="submit" disabled={pending}>
+              <button className="lg-liquid btn-liquid" ref={flowTo} type="submit" disabled={pending}>
                 {pending ? '正在验证天学网账号…' : uid ? '验证并更新' : '验证并绑定'}
               </button>
-              <button className="btn" type="button" disabled={pending} onClick={onAlternative}>
+              <button className="ghost" type="button" disabled={pending} onClick={onAlternative}>
                 使用 Cookie
               </button>
-              {onCancel && <button className="btn" type="button" disabled={pending} onClick={onCancel}>取消</button>}
+              {onCancel && <button className="ghost" type="button" disabled={pending} onClick={onCancel}>取消</button>}
             </>
           )}
         </div>
@@ -108,30 +109,32 @@ export function AccountForm({ onLogin }) {
   }
 
   return (
-    <section className="card account-card">
+    <div className="login">
       <h1>UP366 作业中心</h1>
-      <form className="account-form" onSubmit={submit}>
-        <label htmlFor="account-username">本站用户名</label>
-        <input id="account-username" name="username" className="field-input" autoComplete="username"
-          autoCapitalize="none" spellCheck={false} required minLength={3} maxLength={32}
-          pattern="[A-Za-z0-9_]+" placeholder={registering ? '3–32 位字母、数字或下划线' : undefined} />
-        <label htmlFor="account-password">本站密码</label>
-        <input key={registering} id="account-password" name="password" className="field-input"
-          type="password" autoComplete={registering ? 'new-password' : 'current-password'}
-          required maxLength={128} minLength={registering ? 12 : undefined}
-          placeholder={registering ? '至少 12 位' : undefined} />
-        {error && <div className="assignment-error" role="alert">{error}</div>}
-        <div className="button-row">
-          <button className="btn btn-primary" type="submit" disabled={pending}>
-            {pending ? '正在提交…' : registering ? '注册' : '登录'}
-          </button>
-          <button className="btn" type="button" disabled={pending} onClick={() => {
-            setRegistering((value) => !value);
-            setError('');
-          }}>{registering ? '返回登录' : '创建账号'}</button>
-        </div>
-      </form>
-    </section>
+      <section className="lg-glass account-card">
+        <form className="account-form" onSubmit={submit}>
+          <label htmlFor="account-username">本站用户名</label>
+          <input id="account-username" name="username" className="field-input" autoComplete="username"
+            autoCapitalize="none" spellCheck={false} required minLength={3} maxLength={32}
+            pattern="[A-Za-z0-9_]+" placeholder={registering ? '3–32 位字母、数字或下划线' : undefined} />
+          <label htmlFor="account-password">本站密码</label>
+          <input key={registering} id="account-password" name="password" className="field-input"
+            type="password" autoComplete={registering ? 'new-password' : 'current-password'}
+            required maxLength={128} minLength={registering ? 12 : undefined}
+            placeholder={registering ? '至少 12 位' : undefined} />
+          {error && <div className="assignment-error" role="alert">{error}</div>}
+          <div className="button-row">
+            <button className="lg-liquid btn-liquid" ref={flowTo} type="submit" disabled={pending}>
+              {pending ? '正在提交…' : registering ? '注册' : '登录'}
+            </button>
+            <button className="ghost" type="button" disabled={pending} onClick={() => {
+              setRegistering((value) => !value);
+              setError('');
+            }}>{registering ? '返回登录' : '创建账号'}</button>
+          </div>
+        </form>
+      </section>
+    </div>
   );
 }
 
@@ -156,7 +159,7 @@ export function BindForm({ uid, onCancel, onBound, onAlternative }) {
   }
 
   return (
-    <section className="card account-card">
+    <section className="lg-glass account-card">
       <h2>{uid ? `更新天学网会话（UID ${uid}）` : '绑定天学网账号'}</h2>
       <ol className="binding-steps">
         <li>打开 <a href="https://student.up366.cn/" target="_blank" rel="noreferrer">天学网学生端</a>，登录自己的账号。</li>
@@ -169,11 +172,11 @@ export function BindForm({ uid, onCancel, onBound, onAlternative }) {
           autoComplete="off" spellCheck={false} maxLength={8192} required />
         {error && <div className="assignment-error" role="alert">{error}</div>}
         <div className="button-row">
-          <button className="btn btn-primary" type="submit" disabled={pending}>
+          <button className="lg-liquid btn-liquid" ref={flowTo} type="submit" disabled={pending}>
             {pending ? '正在验证…' : uid ? '验证并更新' : '验证并绑定'}
           </button>
-          <button className="btn" type="button" disabled={pending} onClick={onAlternative}>使用天学网账号</button>
-          {onCancel && <button className="btn" type="button" disabled={pending} onClick={onCancel}>取消</button>}
+          <button className="ghost" type="button" disabled={pending} onClick={onAlternative}>使用天学网账号</button>
+          {onCancel && <button className="ghost" type="button" disabled={pending} onClick={onCancel}>取消</button>}
         </div>
       </form>
     </section>
