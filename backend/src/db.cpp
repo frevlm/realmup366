@@ -6,7 +6,6 @@
 #include <ctime>
 #include <iomanip>
 #include <iostream>
-#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
@@ -60,31 +59,6 @@ std::optional<double> jnum(const json& o, const char* k) {
     } catch (...) {}
   }
   return std::nullopt;
-}
-
-std::int64_t jint64(const json& o, const char* k, std::int64_t def = 0) {
-  if (!o.is_object() || !o.contains(k) || o[k].is_null()) return def;
-  const auto& v = o[k];
-  if (v.is_number_integer()) return v.get<std::int64_t>();
-  if (v.is_number_unsigned()) return static_cast<std::int64_t>(v.get<std::uint64_t>());
-  if (v.is_number_float()) {
-    double d = v.get<double>();
-    return std::isfinite(d) ? static_cast<std::int64_t>(d) : def;
-  }
-  if (v.is_string()) {
-    try {
-      size_t idx = 0;
-      std::string s = v.get<std::string>();
-      auto n = std::stoll(s, &idx);
-      if (idx == s.size()) return n;
-    } catch (...) {}
-  }
-  return def;
-}
-
-std::int32_t jint32(const json& o, const char* k, std::int32_t def = 0) {
-  auto n = jint64(o, k, def);
-  return static_cast<std::int32_t>(std::clamp<std::int64_t>(n, 0, std::numeric_limits<std::int32_t>::max()));
 }
 
 json parse_arr(const pg::jsonb& jb) {
@@ -431,7 +405,7 @@ int64_t Database::upsert_report(const json& payload, int64_t account_id, const s
         w.blanks_json = pg::jsonb{blanks.dump()}; w.options_json = pg::jsonb{opts.dump()};
         w.answer = fq.answer; w.analysis = fq.analysis;
         w.question_kind = fq.kind;
-        w.formatted_json = pg::jsonb{fq.structured.dump()};
+        w.formatted_json = pg::jsonb{fq.extra.dump()};
         batch.push_back(std::move(w));
       }
     }
@@ -470,121 +444,5 @@ void Database::record_export(int64_t id, const std::string& format, const std::s
 }
 
 void Database::flush() { wb_->flush(); }
-
-json Database::list_source_keys() {
-  pg::conn c(pool_);
-  json out = json::array();
-  for (const auto& r : db::all_source_keys(c)) {
-    if (r.source_key) out.push_back({{"id", r.id}, {"sourceKey", *r.source_key}, {"title", r.title}});
-  }
-  return out;
-}
-
-json Database::get_overview() {
-  json kinds = json::array(), runs = json::array();
-  db::overview_counts_row cnt{};
-  {
-    pg::conn c(pool_);
-    db::expire_stale_sync_runs(c);
-    cnt = db::overview_counts(c);
-    for (const auto& k : db::question_kind_stats(c))
-      kinds.push_back({{"kind", k.kind}, {"label", kind_label_of(k.kind)}, {"total", k.total}, {"wrong", k.wrong}});
-    for (const auto& r : db::recent_sync_runs(c, 10))
-      runs.push_back({
-          {"id", r.id}, {"status", r.status}, {"total", r.total_items}, {"processed", r.processed_items},
-          {"synced", r.synced_items}, {"skipped", r.skipped_items}, {"failed", r.failed_items},
-          {"currentItem", r.current_item}, {"message", r.message},
-          {"startedAt", fmt_ts(r.started_at)}, {"updatedAt", fmt_ts(r.updated_at)},
-          {"finishedAt", r.finished_at ? json(fmt_ts(*r.finished_at)) : json(nullptr)},
-      });
-  }
-  auto ps = pool_.stats();
-  auto ws = wb_->stats();
-  return {
-      {"stats", {{"reports", cnt.reports}, {"sections", cnt.sections}, {"questions", cnt.questions},
-                 {"wrongQuestions", cnt.wrong_questions}, {"events", cnt.events}, {"views", cnt.views}, {"exports", cnt.exports}}},
-      {"pool", {{"open", ps.open}, {"idle", ps.idle}, {"waiting", ps.waiting}, {"borrows", ps.borrows}}},
-      {"writeback", {{"backlog", ws.backlog}, {"committed", ws.committed}, {"lost", ws.lost}, {"replays", ws.replays}}},
-      {"kinds", std::move(kinds)},
-      {"syncRuns", std::move(runs)},
-  };
-}
-
-json Database::list_formatted_questions(const std::string& kind, bool only_wrong, const std::string& query,
-                                       std::optional<int> limit, int offset) {
-  const int row_limit = limit ? std::clamp(*limit, 1, 500) : 0;
-  offset = std::max(0, offset);
-  pg::sql filter;
-  if (!kind.empty()) filter += pg::sql{" AND question_kind = {}", kind};
-  if (only_wrong) filter += pg::sql{" AND is_wrong = true"};
-  if (!query.empty()) {
-    std::string like = escape_like(query);
-    filter += pg::sql{" AND (stem ILIKE {} ESCAPE '\\' OR answer ILIKE {} ESCAPE '\\' OR analysis ILIKE {} ESCAPE '\\')", like, like, like};
-  }
-  pg::conn c(pool_);
-  json items = json::array();
-  for (const auto& r : db::list_formatted_questions(c, {.limit = row_limit, .offset = offset, .filter = filter})) {
-    json item = parse_obj(r.formatted_json);
-    item["id"] = r.id;
-    item["reportId"] = r.report_id;
-    item["kind"] = r.question_kind;
-    item["kindLabel"] = kind_label_of(r.question_kind);
-    item["isWrong"] = r.is_wrong;
-    items.push_back(std::move(item));
-  }
-  return items;
-}
-
-int64_t Database::reformat_all() {
-  constexpr std::int32_t kBatch = 500;
-  std::int64_t updated = 0;
-  for (std::int32_t offset = 0; ; offset += kBatch) {
-    pg::conn c(pool_);
-    auto rows = db::list_questions_for_reformat(c, {.limit = kBatch, .offset = offset});
-    if (rows.empty()) break;
-    for (const auto& r : rows) {
-      json prev = parse_obj(r.formatted_json);
-      json raw = {
-          {"number", r.q_number}, {"type", r.q_type},
-          {"fullScore", r.full_score ? json(*r.full_score) : json(nullptr)},
-          {"score", r.score ? json(*r.score) : json(nullptr)},
-          {"fullScoreText", r.full_score_text}, {"scoreText", r.score_text},
-          {"knowledgeText", r.knowledge_text}, {"isWrong", r.is_wrong},
-          {"stem", r.stem}, {"stemBlank", r.stem_blank},
-          {"blanks", parse_arr(r.blanks_json)}, {"options", parse_arr(r.options_json)},
-          {"answer", r.answer}, {"analysis", r.analysis},
-      };
-      if (prev.contains("media")) raw["media"] = prev["media"];
-      if (prev.contains("transcript")) raw["transcript"] = prev["transcript"];
-      auto fq = format_question(raw, r.section_title);
-      std::string next_json = fq.structured.dump();
-      if (r.question_kind != fq.kind || r.formatted_json.text != next_json) {
-        db::update_question_formatted(c, {.question_kind = fq.kind, .formatted_json = pg::jsonb{next_json}, .id = r.id});
-        ++updated;
-      }
-    }
-    if (static_cast<std::int32_t>(rows.size()) < kBatch) break;
-  }
-  return updated;
-}
-
-int64_t Database::update_sync_progress(const json& p) {
-  std::int64_t id = jint64(p, "id", 0);
-  std::string status = jstr(p, "status", "running");
-  std::int32_t total = jint32(p, "total", 0), proc = jint32(p, "processed", 0);
-  std::int32_t synced = jint32(p, "synced", 0), skip = jint32(p, "skipped", 0), fail = jint32(p, "failed", 0);
-  std::string cur = jstr(p, "currentItem"), msg = jstr(p, "message");
-  pg::conn c(pool_);
-  db::expire_stale_sync_runs(c);
-  if (id <= 0) {
-    return db::create_sync_run(c, {.status = status, .total_items = total, .current_item = cur, .message = msg}).id;
-  }
-  auto affected = db::update_sync_run(c, {
-      .status = status, .total_items = total, .processed_items = proc,
-      .synced_items = synced, .skipped_items = skip, .failed_items = fail,
-      .current_item = cur, .message = msg, .id = id,
-  });
-  return affected > 0 ? id : 0;
-}
 
 } // namespace up366

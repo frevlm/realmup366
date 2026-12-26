@@ -38,7 +38,7 @@ async function download(url) {
     throw new Error(data?.error || 'HTTP ' + res.status);
   }
   const disposition = res.headers.get('Content-Disposition') || '';
-  const filename = /(?:^|;)\s*filename="([^"]+)"/i.exec(disposition)?.[1] || 'up366';
+  const filename = decodeURIComponent(/filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1] || 'up366');
   const objectUrl = URL.createObjectURL(await res.blob());
   const link = document.createElement('a');
   link.href = objectUrl;
@@ -71,12 +71,5 @@ export const api = {
       { method: 'POST', signal }),
   reportExportUrl: (id, format, onlyWrong) =>
     `${BASE}/reports/${id}/export?${new URLSearchParams({ format, scope: onlyWrong ? 'wrong' : 'all' })}`,
-  overview: () => request('/overview'),
-  createReport: (payload) => request('/reports', { method: 'POST', body: JSON.stringify(payload) }),
-  importHtml: (payload) =>
-    request('/reports/import-html', { method: 'POST', body: JSON.stringify(payload) }),
-  reformatAll: () => request('/admin/reformat', { method: 'POST' }),
   download,
-  formattedExportUrl: (format, { kind = '', wrong = false } = {}) =>
-    `${BASE}/exports/formatted?format=${format}&kind=${encodeURIComponent(kind)}&wrong=${wrong ? 1 : 0}`,
 };

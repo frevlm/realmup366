@@ -14,7 +14,6 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include <unordered_set>
 
 #include "accounts.hpp"
 #include "db.hpp"
@@ -42,14 +41,7 @@ std::string lower_ascii(std::string s) {
   return s;
 }
 
-void cors(httplib::Response& r) {
-  r.set_header("Access-Control-Allow-Origin", "*");
-  r.set_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
-  r.set_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key");
-}
-
 void send_j(httplib::Response& r, int st, const json& b) {
-  cors(r);
   r.status = st;
   r.set_content(b.dump(), "application/json; charset=utf-8");
 }
@@ -66,12 +58,6 @@ bool ok_auth(const httplib::Request& req, const std::string& key) {
   if (matches(req.get_header_value("X-API-Key"))) return true;
   const auto authorization = req.get_header_value("Authorization");
   return authorization.starts_with("Bearer ") && matches(std::string_view(authorization).substr(7));
-}
-
-bool bparam(const httplib::Request& r, const char* k, bool def) {
-  if (!r.has_param(k)) return def;
-  auto v = r.get_param_value(k);
-  return (v == "1" || v == "true") ? true : ((v == "0" || v == "false") ? false : def);
 }
 
 std::optional<int> parse_int(const std::string& s) {
@@ -110,7 +96,7 @@ std::string mime_of(const std::string& e) {
   return "application/octet-stream";
 }
 
-// Safely resolves `rel` under `base_dir`, preventing prefix-bypass traversal (/exports vs /exports2).
+// Safely resolves `rel` under `base_dir`, preventing prefix-bypass traversal (/dist vs /dist2).
 std::optional<fs::path> resolve_under(const fs::path& base_dir, const std::string& rel) {
   try {
     fs::path base = fs::weakly_canonical(base_dir);
@@ -122,67 +108,6 @@ std::optional<fs::path> resolve_under(const fs::path& base_dir, const std::strin
     return target;
   } catch (const std::exception&) {
     return std::nullopt;
-  }
-}
-
-void write_file_atomic(const fs::path& p, const std::string& content) {
-  fs::create_directories(p.parent_path());
-  fs::path tmp = p;
-  tmp += ".tmp";
-  bool ok = false;
-  {
-    std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
-    if (ofs) {
-      ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
-      ofs.flush();
-      ok = ofs.good();
-    }
-  }
-  if (!ok) {
-    std::error_code ec;
-    fs::remove(tmp, ec);
-    throw std::runtime_error("Failed writing artifact: " + p.string());
-  }
-  fs::rename(tmp, p);
-}
-
-void regen_artifacts(up366::Database& db, const fs::path& exp_dir) {
-  static std::mutex export_mutex;
-  const std::lock_guard lock(export_mutex);
-  fs::create_directories(exp_dir);
-  auto all_q = db.list_formatted_questions("", false, "");
-  write_file_atomic(exp_dir / "formatted_all.json", all_q.dump(2));
-  write_file_atomic(exp_dir / "formatted_all.md", up366::export_questions_md(all_q, "UP366 格式化题目汇总"));
-  write_file_atomic(exp_dir / "formatted_all.html", up366::export_questions_html(all_q, "UP366 格式化题目汇总"));
-  write_file_atomic(exp_dir / "formatted_all.tsv", up366::export_questions_tsv(all_q, "UP366 格式化题目汇总"));
-
-  auto wrong_q = db.list_formatted_questions("", true, "");
-  write_file_atomic(exp_dir / "wrong-book.json", wrong_q.dump(2));
-  write_file_atomic(exp_dir / "wrong-book.md", up366::export_questions_md(wrong_q, "UP366 错题汇总"));
-  write_file_atomic(exp_dir / "wrong-book.html", up366::export_questions_html(wrong_q, "UP366 错题汇总"));
-  write_file_atomic(exp_dir / "wrong-book.tsv", up366::export_questions_tsv(wrong_q, "UP366 错题汇总"));
-
-  std::unordered_set<std::string> keep;
-  auto ov = db.get_overview();
-  for (const auto& k : ov.value("kinds", json::array())) {
-    std::string kind = k.value("kind", "generic");
-    std::string label = up366::kind_label_of(kind);
-    auto kq = db.list_formatted_questions(kind, false, "");
-    std::string jf = "kind_" + kind + ".json";
-    std::string mf = "kind_" + kind + ".md";
-    write_file_atomic(exp_dir / jf, kq.dump(2));
-    write_file_atomic(exp_dir / mf, up366::export_questions_md(kq, "UP366 · " + label));
-    keep.insert(jf);
-    keep.insert(mf);
-  }
-
-  std::error_code ec;
-  for (const auto& e : fs::directory_iterator(exp_dir, ec)) {
-    if (!e.is_regular_file()) continue;
-    std::string fn = e.path().filename().string();
-    std::string ext = e.path().extension().string();
-    if (fn.rfind("kind_", 0) == 0 && (ext == ".json" || ext == ".md") && !keep.count(fn))
-      fs::remove(e.path(), ec);
   }
 }
 
@@ -241,7 +166,6 @@ int main(int argc, char** argv) {
   int port = *port_opt;
   std::string dsn = env_s("UP366_PG_DSN");
   std::string static_dir = env_s("UP366_STATIC_DIR", "/opt/up366/dist");
-  fs::path exp_dir = env_s("UP366_EXPORT_DIR", "/opt/up366/data/exports");
   std::string key = env_s("UP366_API_KEY");
   if (key.empty()) {
     std::cerr << "UP366_API_KEY is required\n";
@@ -272,12 +196,6 @@ int main(int argc, char** argv) {
       wake.wait_for(lock, stop, std::chrono::minutes(1), [] { return false; });
     }
   });
-  try {
-    regen_artifacts(db, exp_dir);
-  } catch (const std::exception& e) {
-    std::cerr << "[up366-server] startup artifact regen failed: " << e.what() << std::endl;
-  }
-
   g_t0 = std::chrono::steady_clock::now();
   httplib::Server svr;
   g_svr = &svr;
@@ -292,8 +210,6 @@ int main(int argc, char** argv) {
       r.set_header("Cache-Control", "no-store");
     return httplib::Server::HandlerResponse::Unhandled;
   });
-
-  svr.Options(R"(.*)", [](const httplib::Request&, httplib::Response& r) { cors(r); r.status = 204; });
 
   svr.Get("/api/health", [&](const httplib::Request& req, httplib::Response& r) {
     run_guarded(r, [&] {
@@ -313,15 +229,6 @@ int main(int argc, char** argv) {
   svr.Post("/api/admin/flush", [&](const httplib::Request& req, httplib::Response& r) {
     if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
     run_guarded(r, [&] { db.flush(); send_j(r, 200, {{"flushed", true}}); });
-  });
-
-  svr.Post("/api/admin/reformat", [&](const httplib::Request& req, httplib::Response& r) {
-    if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
-    run_guarded(r, [&] {
-      auto count = req.get_param_value("exportsOnly") == "1" ? 0 : db.reformat_all();
-      regen_artifacts(db, exp_dir);
-      send_j(r, 200, {{"reformatted", count}});
-    });
   });
 
   svr.Get("/api/up366/courses", [&](const httplib::Request& req, httplib::Response& r) {
@@ -392,30 +299,7 @@ int main(int argc, char** argv) {
     if (!body.is_object()) return send_j(r, 400, {{"error", "Invalid JSON"}});
     run_guarded(r, [&] {
       auto id = db.upsert_report(body);
-      bool auto_export = req.get_param_value("regen") != "0";
-      if (auto_export) regen_artifacts(db, exp_dir);
-      send_j(r, 201, {{"id", id}, {"autoExported", auto_export}, {"report", db.get_report(id).value_or(json::object())}});
-    });
-  });
-
-  svr.Post("/api/reports/import-html", [&](const httplib::Request& req, httplib::Response& r) {
-    if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
-    bool is_json_ct = lower_ascii(req.get_header_value("Content-Type")).find("json") != std::string::npos;
-    json body = json::parse(req.body, nullptr, false);
-    if (is_json_ct && !body.is_object()) return send_j(r, 400, {{"error", "Invalid JSON"}});
-    std::string html = body.is_object()
-        ? (body.contains("html") && body["html"].is_string() ? body["html"].get<std::string>() : "")
-        : req.body;
-    if (html.empty()) return send_j(r, 400, {{"error", "Empty HTML"}});
-    std::string title = (body.is_object() && body.contains("title") && body["title"].is_string()) ? body["title"].get<std::string>() : "";
-    run_guarded(r, [&] {
-      json parsed = up366::parse_report_html(html, title);
-      if (body.is_object() && body.contains("tags") && body["tags"].is_string() && !body["tags"].get<std::string>().empty())
-        parsed["tags"] = body["tags"];
-      if (parsed["sections"].empty()) return send_j(r, 422, {{"error", "未识别到题目结构"}});
-      auto id = db.upsert_report(parsed);
-      regen_artifacts(db, exp_dir);
-      send_j(r, 201, {{"id", id}, {"autoExported", true}, {"report", db.get_report(id).value_or(json::object())}});
+      send_j(r, 201, {{"id", id}, {"report", db.get_report(id).value_or(json::object())}});
     });
   });
 
@@ -451,139 +335,8 @@ int main(int argc, char** argv) {
     if (!id) return send_j(r, 400, {{"error", "Invalid report id"}});
     run_guarded(r, [&] {
       if (!db.delete_report(*id)) return send_j(r, 404, {{"error", "Not found"}});
-      regen_artifacts(db, exp_dir);
       send_j(r, 200, {{"deleted", true}, {"id", *id}});
     });
-  });
-
-  svr.Get("/api/sync/keys", [&](const httplib::Request& req, httplib::Response& r) {
-    if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
-    run_guarded(r, [&] { send_j(r, 200, {{"keys", db.list_source_keys()}}); });
-  });
-
-  svr.Get("/api/overview", [&](const httplib::Request& req, httplib::Response& r) {
-    if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
-    run_guarded(r, [&] {
-      json ov = db.get_overview();
-      ov["uptimeSec"] = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - g_t0).count();
-      ov["runtime"] = "C++20";
-      ov["dbDriver"] = "frevlm/libpg";
-      json files = json::array();
-      std::error_code ec;
-      if (fs::exists(exp_dir, ec)) {
-        for (const auto& e : fs::directory_iterator(exp_dir, ec)) {
-          if (!e.is_regular_file()) continue;
-          auto fn = e.path().filename().string();
-          files.push_back({{"name", fn}, {"size", e.file_size(ec)}, {"url", "/api/exports/file/" + fn}});
-        }
-      }
-      ov["files"] = std::move(files);
-      send_j(r, 200, ov);
-    });
-  });
-
-  svr.Post("/api/sync/progress", [&](const httplib::Request& req, httplib::Response& r) {
-    if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
-    json body = json::parse(req.body, nullptr, false);
-    if (!body.is_object()) return send_j(r, 400, {{"error", "Invalid JSON"}});
-    run_guarded(r, [&] {
-      auto id = db.update_sync_progress(body);
-      if (id == 0) return send_j(r, 404, {{"error", "Sync run not found"}});
-      send_j(r, 200, {{"id", id}});
-    });
-  });
-
-  auto list_questions = [&](const httplib::Request& req, httplib::Response& r) {
-    if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
-    run_guarded(r, [&] {
-      int limit = 200, offset = 0;
-      if (req.has_param("limit")) {
-        auto v = parse_int(req.get_param_value("limit"));
-        if (!v) return send_j(r, 400, {{"error", "Invalid limit"}});
-        limit = *v;
-      }
-      if (req.has_param("offset")) {
-        auto v = parse_int(req.get_param_value("offset"));
-        if (!v) return send_j(r, 400, {{"error", "Invalid offset"}});
-        offset = *v;
-      }
-      const bool only_wrong = req.path == "/api/questions/wrong" || bparam(req, "wrong", false);
-      auto items = db.list_formatted_questions(
-          req.get_param_value("kind"), only_wrong, req.get_param_value("q"), limit, offset);
-      send_j(r, 200, {{"items", std::move(items)}});
-    });
-  };
-  svr.Get("/api/questions", list_questions);
-  svr.Get("/api/questions/wrong", list_questions);
-
-  svr.Get("/api/exports/formatted", [&](const httplib::Request& req, httplib::Response& r) {
-    if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
-    run_guarded(r, [&] {
-      std::string kind = req.get_param_value("kind");
-      bool wrong = bparam(req, "wrong", false);
-      std::string fmt = req.has_param("format") ? req.get_param_value("format") : "json";
-      if (fmt != "json" && fmt != "md" && fmt != "html" && fmt != "tsv")
-        return send_j(r, 400, {{"error", "Bad format"}});
-      std::string title = std::string("UP366 格式化题目") + (kind.empty() ? "" : " · " + up366::kind_label_of(kind)) + (wrong ? "（仅错题）" : "");
-      auto qs = db.list_formatted_questions(kind, wrong, req.get_param_value("q"));
-      std::string body, mime, ext = "." + fmt;
-      if (fmt == "json") { body = qs.dump(2); mime = "application/json; charset=utf-8"; }
-      else if (fmt == "md") { body = up366::export_questions_md(qs, title); mime = "text/markdown; charset=utf-8"; }
-      else if (fmt == "html") { body = up366::export_questions_html(qs, title); mime = "text/html; charset=utf-8"; }
-      else { body = up366::export_questions_tsv(qs, title); mime = "text/tab-separated-values; charset=utf-8"; }
-      std::string fn = "up366_" + up366::sanitize_filename(kind.empty() ? "all" : kind) + (wrong ? "_wrong" : "") + ext;
-      cors(r);
-      r.set_header("Content-Disposition", "attachment; filename=\"" + fn + "\"");
-      r.status = 200;
-      r.set_content(body, mime);
-    });
-  });
-
-  svr.Get("/api/exports", [&](const httplib::Request& req, httplib::Response& r) {
-    if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
-    json items = json::array();
-    std::error_code ec;
-    if (fs::exists(exp_dir, ec)) {
-      for (const auto& e : fs::recursive_directory_iterator(exp_dir, ec)) {
-        if (!e.is_regular_file()) continue;
-        auto rel = fs::relative(e.path(), exp_dir, ec).generic_string();
-        items.push_back({{"path", rel}, {"size", e.file_size(ec)}, {"url", "/api/exports/file/" + rel}});
-      }
-    }
-    send_j(r, 200, {{"items", std::move(items)}});
-  });
-
-  svr.Get("/api/exports/wrong-book", [&](const httplib::Request& req, httplib::Response& r) {
-    if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
-    run_guarded(r, [&] {
-      std::string fmt = req.has_param("format") ? req.get_param_value("format") : "md";
-      if (fmt != "md" && fmt != "html" && fmt != "tsv") return send_j(r, 400, {{"error", "Bad format"}});
-      fs::path p = exp_dir / ("wrong-book." + fmt);
-      std::error_code ec;
-      if (!fs::is_regular_file(p, ec)) regen_artifacts(db, exp_dir);
-      std::ifstream ifs(p, std::ios::binary);
-      if (!ifs) return send_j(r, 404, {{"error", "Not found"}});
-      std::ostringstream os; os << ifs.rdbuf();
-      cors(r);
-      std::string mime = fmt == "html" ? "text/html; charset=utf-8" : (fmt == "tsv" ? "text/tab-separated-values; charset=utf-8" : "text/markdown; charset=utf-8");
-      r.set_header("Content-Disposition", "attachment; filename=\"wrong-book." + fmt + "\"");
-      r.status = 200;
-      r.set_content(os.str(), mime);
-    });
-  });
-
-  svr.Get(R"(/api/exports/file/(.+))", [&](const httplib::Request& req, httplib::Response& r) {
-    if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
-    auto target = resolve_under(exp_dir, req.matches[1].str());
-    std::error_code ec;
-    if (!target || !fs::is_regular_file(*target, ec)) return send_j(r, 404, {{"error", "Not found"}});
-    std::ifstream ifs(*target, std::ios::binary);
-    if (!ifs) return send_j(r, 404, {{"error", "Not found"}});
-    std::ostringstream os; os << ifs.rdbuf();
-    cors(r);
-    r.set_header("Content-Disposition", "attachment; filename=\"" + target->filename().string() + "\"");
-    r.status = 200;
-    r.set_content(os.str(), mime_of(target->extension().string()));
   });
 
   svr.Get(R"(/api/reports/(\d+)/export)", [&](const httplib::Request& req, httplib::Response& r) {
@@ -594,22 +347,13 @@ int main(int argc, char** argv) {
       if (!id) return send_j(r, 400, {{"error", "Invalid report id"}});
       auto rep = db.get_report(*id, account ? account->id : 0);
       if (!rep) return send_j(r, 404, {{"error", "Not found"}});
-      std::string fmt = req.has_param("format") ? req.get_param_value("format") : "md";
-      std::string scope = req.has_param("scope") ? req.get_param_value("scope") : "all";
-      up366::ExportOptions o{scope == "wrong", bparam(req, "answers", true), bparam(req, "my", true), bparam(req, "meta", true)};
-      std::string body, mime, ext;
-      if (fmt == "md") { body = up366::export_markdown(*rep, o); mime = "text/markdown; charset=utf-8"; ext = ".md"; }
-      else if (fmt == "html") { body = up366::export_printable_html(*rep, o); mime = "text/html; charset=utf-8"; ext = ".html"; }
-      else if (fmt == "tsv") { body = up366::export_anki_tsv(*rep, o); mime = "text/tab-separated-values; charset=utf-8"; ext = ".tsv"; }
-      else if (fmt == "json") { body = up366::export_filtered_json(*rep, o); mime = "application/json; charset=utf-8"; ext = ".json"; }
-      else return send_j(r, 400, {{"error", "Bad format"}});
-      db.record_export(*id, fmt, scope);
-      cors(r);
-      std::string fn = up366::sanitize_filename(rep->value("title", "up366")) + (o.only_wrong ? "_wrong" : "") + (!o.include_my_answer ? "_blank" : "") + ext;
-      r.set_header("Content-Disposition", "attachment; filename=\"export" + ext + "\"; filename*=UTF-8''" + uenc(fn));
-      r.set_header("Cache-Control", "no-store");
-      r.status = 200;
-      r.set_content(body, mime);
+      const auto format = req.has_param("format") ? req.get_param_value("format") : "md";
+      const bool only_wrong = req.get_param_value("scope") == "wrong";
+      const auto file = up366::export_report(*rep, format, only_wrong);
+      if (!file) return send_j(r, 400, {{"error", "Bad format"}});
+      db.record_export(*id, format, only_wrong ? "wrong" : "all");
+      r.set_header("Content-Disposition", "attachment; filename=\"export." + format + "\"; filename*=UTF-8''" + uenc(file->name));
+      r.set_content(file->body, file->mime + "; charset=utf-8");
     });
   });
 

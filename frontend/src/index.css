@@ -139,15 +139,6 @@ code { font-size: var(--size-small); }
 .binding-steps { margin-bottom: var(--space-8); padding-left: var(--space-4); display: grid; gap: var(--space-3); font-size: var(--size-label); line-height: 24px; color: var(--text-2); overflow-wrap: anywhere; }
 
 /* 导入弹窗 */
-.seg { display: inline-flex; }
-.seg button { padding: var(--space-2) var(--space-3); font-size: var(--size-label); color: var(--text-2); }
-.seg button.active { color: var(--accent-text); font-weight: 600; }
-.modal-backdrop { position: fixed; inset: 0; z-index: 2; display: grid; place-items: center; padding: var(--space-4); background: rgba(0, 0, 0, .42); }
-.modal { width: min(700px, 100%); max-height: 90vh; overflow-y: auto; padding: var(--space-6); border-radius: var(--radius-panel); background: var(--surface); }
-.modal-header { display: flex; justify-content: space-between; margin-bottom: var(--space-3); }
-.field-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); margin-top: var(--space-2); }
-.textarea { width: 100%; min-height: 170px; margin-top: var(--space-2); font: var(--size-small)/20px var(--font-mono); }
-.code-box { max-height: 160px; overflow: auto; padding: var(--space-3); background: var(--bg-muted); font: var(--size-small)/20px var(--font-mono); white-space: pre-wrap; word-break: break-all; }
 
 @media (max-width: 860px) {
   h1 { font-size: var(--size-lead); line-height: 28px; }

@@ -92,12 +92,6 @@ WHERE report_id = :report_id;
 DELETE FROM reports
 WHERE id = :id AND account_id IS NULL;
 
--- name: all_source_keys :many
-SELECT id, source_key, title
-FROM reports
-WHERE source_key IS NOT NULL AND cache_expires_at IS NULL
-ORDER BY id DESC;
-
 -- name: overview_counts :one
 SELECT
     (SELECT COUNT(*) FROM reports) AS "reports!",
@@ -107,79 +101,6 @@ SELECT
     (SELECT COUNT(*) FROM report_events) AS "events!",
     COALESCE((SELECT SUM(view_count) FROM reports), 0)::bigint AS "views!",
     COALESCE((SELECT SUM(export_count) FROM reports), 0)::bigint AS "exports!";
-
--- name: question_kind_stats :many
-SELECT
-    question_kind AS "kind!",
-    COUNT(*) AS "total!",
-    COALESCE(SUM(CASE WHEN is_wrong THEN 1 ELSE 0 END), 0)::bigint AS "wrong!"
-FROM questions
-WHERE report_id IN (SELECT id FROM reports WHERE cache_expires_at IS NULL)
-GROUP BY question_kind
-ORDER BY COUNT(*) DESC, question_kind ASC;
-
--- name: list_formatted_questions :many
-SELECT
-    id, report_id, question_kind, is_wrong, formatted_json
-FROM questions
-WHERE report_id IN (SELECT id FROM reports WHERE cache_expires_at IS NULL) /*@filter*/
-ORDER BY id DESC
-LIMIT NULLIF(:limit, 0::bigint) OFFSET :offset;
-
--- name: list_questions_for_reformat :many
-SELECT
-    q.id, s.title AS "section_title!", q.q_number, q.q_type,
-    q.full_score, q.score, q.full_score_text, q.score_text,
-    q.knowledge_text, q.is_wrong, q.stem, q.stem_blank,
-    q.blanks_json, q.options_json, q.answer, q.analysis,
-    q.question_kind, q.formatted_json
-FROM questions q
-JOIN sections s ON s.id = q.section_id
-JOIN reports r ON r.id = q.report_id AND r.account_id IS NULL
-ORDER BY q.id ASC
-LIMIT :limit OFFSET :offset;
-
--- name: update_question_formatted :exec
-UPDATE questions
-SET question_kind = :question_kind,
-    formatted_json = :formatted_json
-WHERE id = :id;
-
--- name: expire_stale_sync_runs :exec
-UPDATE sync_runs
-SET status = 'error',
-    message = CASE WHEN message = '' THEN '任务超时（15 分钟无心跳，已自动标记过期）' ELSE message || '（超时已过期）' END,
-    finished_at = COALESCE(finished_at, now()),
-    updated_at = now()
-WHERE status = 'running' AND updated_at < now() - interval '15 minutes';
-
--- name: create_sync_run :one
-INSERT INTO sync_runs (status, total_items, current_item, message)
-VALUES (:status, :total_items, :current_item, :message)
-RETURNING id;
-
--- name: update_sync_run :exec
-UPDATE sync_runs
-SET status = :status,
-    total_items = :total_items,
-    processed_items = :processed_items,
-    synced_items = :synced_items,
-    skipped_items = :skipped_items,
-    failed_items = :failed_items,
-    current_item = :current_item,
-    message = :message,
-    finished_at = CASE WHEN :status IN ('done', 'error', 'failed', 'cancelled') THEN COALESCE(finished_at, now()) ELSE NULL::timestamptz END,
-    updated_at = now()
-WHERE id = :id;
-
--- name: recent_sync_runs :many
-SELECT
-    id, status, total_items, processed_items, synced_items,
-    skipped_items, failed_items, current_item, message,
-    started_at, updated_at, finished_at
-FROM sync_runs
-ORDER BY id DESC
-LIMIT :limit;
 
 -- name: create_account :opt
 INSERT INTO app_accounts (username, password_hash)
