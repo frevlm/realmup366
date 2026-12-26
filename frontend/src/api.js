@@ -77,6 +77,4 @@ export const api = {
     request('/reports/import-html', { method: 'POST', body: JSON.stringify(payload) }),
   reformatAll: () => request('/admin/reformat', { method: 'POST' }),
   download,
-  formattedExportUrl: (format, { kind = '', wrong = false } = {}) =>
-    `${BASE}/exports/formatted?format=${format}&kind=${encodeURIComponent(kind)}&wrong=${wrong ? 1 : 0}`,
 };

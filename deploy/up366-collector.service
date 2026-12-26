@@ -1,5 +1,5 @@
 [Unit]
-Description=Collect completed UP366 reports and refresh exports
+Description=Collect completed UP366 reports
 Wants=network-online.target
 Requires=up366-service.service
 After=network-online.target up366-service.service

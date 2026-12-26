@@ -382,7 +382,7 @@ int collect() {
           std::cerr << "[up366-collector] report has no recognized questions\n";
         }
       } else {
-        auto upload = cli.post_json(api_base + "/api/reports?regen=0", *payload, api_key);
+        auto upload = cli.post_json(api_base + "/api/reports", *payload, api_key);
         if (upload.err.empty() && upload.status == 201) ++synced;
         else {
           ++failed;
@@ -399,16 +399,12 @@ int collect() {
     if (delay_ms > 0 && processed < total) std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
   }
 
-  // Also refresh after a no-op scan to recover an interrupted previous run.
-  auto exports = cli.post_json(api_base + "/api/admin/reformat?exportsOnly=1", json::object(), api_key);
-  bool export_failed = !exports.err.empty() || exports.status != 200;
   std::string summary = "新增 " + std::to_string(synced) + "，跳过 " + std::to_string(skipped) +
                         "，失败 " + std::to_string(failed);
   if (!stop_reason.empty()) summary += "。" + stop_reason;
-  if (export_failed) summary += "。生成导出文件失败（HTTP " + std::to_string(exports.status) + "）";
-  progress(failed || export_failed ? "failed" : "done", "", summary);
+  progress(failed ? "failed" : "done", "", summary);
   std::cout << "[up366-collector] " << summary << std::endl;
-  return failed || export_failed ? 1 : 0;
+  return failed ? 1 : 0;
 }
 
 int main() {

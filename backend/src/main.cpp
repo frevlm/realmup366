@@ -14,7 +14,6 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include <unordered_set>
 
 #include "accounts.hpp"
 #include "db.hpp"
@@ -101,16 +100,16 @@ std::string uenc(const std::string& s) {
 }
 
 std::string mime_of(const std::string& e) {
+  if (e == ".html") return "text/html; charset=utf-8";
   if (e == ".js") return "application/javascript; charset=utf-8";
   if (e == ".css") return "text/css; charset=utf-8";
   if (e == ".svg") return "image/svg+xml";
   if (e == ".png") return "image/png";
-  for (const auto& f : up366::export_formats())
-    if (e == "." + f.name) return f.mime;
+  if (e == ".json") return "application/json; charset=utf-8";
   return "application/octet-stream";
 }
 
-// Safely resolves `rel` under `base_dir`, preventing prefix-bypass traversal (/exports vs /exports2).
+// Safely resolves `rel` under `base_dir`, preventing prefix-bypass traversal (/dist vs /dist2).
 std::optional<fs::path> resolve_under(const fs::path& base_dir, const std::string& rel) {
   try {
     fs::path base = fs::weakly_canonical(base_dir);
@@ -123,74 +122,6 @@ std::optional<fs::path> resolve_under(const fs::path& base_dir, const std::strin
   } catch (const std::exception&) {
     return std::nullopt;
   }
-}
-
-void write_file_atomic(const fs::path& p, const std::string& content) {
-  fs::create_directories(p.parent_path());
-  fs::path tmp = p;
-  tmp += ".tmp";
-  bool ok = false;
-  {
-    std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
-    if (ofs) {
-      ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
-      ofs.flush();
-      ok = ofs.good();
-    }
-  }
-  if (!ok) {
-    std::error_code ec;
-    fs::remove(tmp, ec);
-    throw std::runtime_error("Failed writing artifact: " + p.string());
-  }
-  fs::rename(tmp, p);
-}
-
-void regen_artifacts(up366::Database& db, const fs::path& exp_dir) {
-  static std::mutex export_mutex;
-  const std::lock_guard lock(export_mutex);
-  fs::create_directories(exp_dir);
-  const json all = db.export_questions();
-  std::unordered_set<std::string> keep;
-  const auto write = [&](const std::string& name, const up366::ExportOptions& o) {
-    for (const auto& f : up366::export_formats()) {
-      keep.insert(name + "." + f.name);
-      write_file_atomic(exp_dir / (name + "." + f.name), f.render(all, o));
-    }
-  };
-  write("formatted_all", {});
-  write("wrong-book", {.only_wrong = true});
-  std::unordered_set<std::string> kinds;
-  for (const auto& s : all["sections"])
-    for (const auto& q : s["questions"]) kinds.insert(q["kind"]);
-  for (const auto& kind : kinds) write("kind_" + kind, {.kind = kind});
-
-  std::error_code ec;
-  for (const auto& e : fs::directory_iterator(exp_dir, ec)) {
-    if (!e.is_regular_file()) continue;
-    std::string fn = e.path().filename().string();
-    if (fn.rfind("kind_", 0) == 0 && !keep.count(fn))
-      fs::remove(e.path(), ec);
-  }
-}
-
-// Sends a report in the format asked for, with the options every export takes. Returns the format,
-// or nothing when there is no such format.
-std::string send_export(const httplib::Request& req, httplib::Response& r, const json& report,
-                        const std::string& kind, bool only_wrong, const char* default_format = "md") {
-  const std::string name = req.has_param("format") ? req.get_param_value("format") : default_format;
-  for (const auto& f : up366::export_formats()) {
-    if (f.name != name) continue;
-    const up366::ExportOptions o{kind, only_wrong, bparam(req, "answers", true), bparam(req, "my", true), bparam(req, "meta", true)};
-    cors(r);
-    r.set_header("Content-Disposition", "attachment; filename=\"export." + name + "\"; filename*=UTF-8''" +
-                                            uenc(up366::export_filename(report, o) + "." + name));
-    r.status = 200;
-    r.set_content(f.render(report, o), f.mime);
-    return name;
-  }
-  send_j(r, 400, {{"error", "Bad format"}});
-  return "";
 }
 
 template <class F>
@@ -248,7 +179,6 @@ int main(int argc, char** argv) {
   int port = *port_opt;
   std::string dsn = env_s("UP366_PG_DSN");
   std::string static_dir = env_s("UP366_STATIC_DIR", "/opt/up366/dist");
-  fs::path exp_dir = env_s("UP366_EXPORT_DIR", "/opt/up366/data/exports");
   std::string key = env_s("UP366_API_KEY");
   if (key.empty()) {
     std::cerr << "UP366_API_KEY is required\n";
@@ -279,12 +209,6 @@ int main(int argc, char** argv) {
       wake.wait_for(lock, stop, std::chrono::minutes(1), [] { return false; });
     }
   });
-  try {
-    regen_artifacts(db, exp_dir);
-  } catch (const std::exception& e) {
-    std::cerr << "[up366-server] startup artifact regen failed: " << e.what() << std::endl;
-  }
-
   g_t0 = std::chrono::steady_clock::now();
   httplib::Server svr;
   g_svr = &svr;
@@ -324,11 +248,7 @@ int main(int argc, char** argv) {
 
   svr.Post("/api/admin/reformat", [&](const httplib::Request& req, httplib::Response& r) {
     if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
-    run_guarded(r, [&] {
-      auto count = req.get_param_value("exportsOnly") == "1" ? 0 : db.reformat_all();
-      regen_artifacts(db, exp_dir);
-      send_j(r, 200, {{"reformatted", count}});
-    });
+    run_guarded(r, [&] { send_j(r, 200, {{"reformatted", db.reformat_all()}}); });
   });
 
   svr.Get("/api/up366/courses", [&](const httplib::Request& req, httplib::Response& r) {
@@ -399,9 +319,7 @@ int main(int argc, char** argv) {
     if (!body.is_object()) return send_j(r, 400, {{"error", "Invalid JSON"}});
     run_guarded(r, [&] {
       auto id = db.upsert_report(body);
-      bool auto_export = req.get_param_value("regen") != "0";
-      if (auto_export) regen_artifacts(db, exp_dir);
-      send_j(r, 201, {{"id", id}, {"autoExported", auto_export}, {"report", db.get_report(id).value_or(json::object())}});
+      send_j(r, 201, {{"id", id}, {"report", db.get_report(id).value_or(json::object())}});
     });
   });
 
@@ -421,8 +339,7 @@ int main(int argc, char** argv) {
         parsed["tags"] = body["tags"];
       if (parsed["sections"].empty()) return send_j(r, 422, {{"error", "未识别到题目结构"}});
       auto id = db.upsert_report(parsed);
-      regen_artifacts(db, exp_dir);
-      send_j(r, 201, {{"id", id}, {"autoExported", true}, {"report", db.get_report(id).value_or(json::object())}});
+      send_j(r, 201, {{"id", id}, {"report", db.get_report(id).value_or(json::object())}});
     });
   });
 
@@ -458,7 +375,6 @@ int main(int argc, char** argv) {
     if (!id) return send_j(r, 400, {{"error", "Invalid report id"}});
     run_guarded(r, [&] {
       if (!db.delete_report(*id)) return send_j(r, 404, {{"error", "Not found"}});
-      regen_artifacts(db, exp_dir);
       send_j(r, 200, {{"deleted", true}, {"id", *id}});
     });
   });
@@ -475,16 +391,6 @@ int main(int argc, char** argv) {
       ov["uptimeSec"] = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - g_t0).count();
       ov["runtime"] = "C++20";
       ov["dbDriver"] = "frevlm/libpg";
-      json files = json::array();
-      std::error_code ec;
-      if (fs::exists(exp_dir, ec)) {
-        for (const auto& e : fs::directory_iterator(exp_dir, ec)) {
-          if (!e.is_regular_file()) continue;
-          auto fn = e.path().filename().string();
-          files.push_back({{"name", fn}, {"size", e.file_size(ec)}, {"url", "/api/exports/file/" + fn}});
-        }
-      }
-      ov["files"] = std::move(files);
       send_j(r, 200, ov);
     });
   });
@@ -523,45 +429,6 @@ int main(int argc, char** argv) {
   svr.Get("/api/questions", list_questions);
   svr.Get("/api/questions/wrong", list_questions);
 
-  auto export_all = [&](const httplib::Request& req, httplib::Response& r) {
-    if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
-    run_guarded(r, [&] {
-      const bool book = req.path == "/api/exports/wrong-book", wrong = book || bparam(req, "wrong", false);
-      const auto kind = req.get_param_value("kind");
-      send_export(req, r, db.export_questions(kind, wrong, req.get_param_value("q")), kind, wrong, book ? "md" : "json");
-    });
-  };
-  svr.Get("/api/exports/formatted", export_all);
-  svr.Get("/api/exports/wrong-book", export_all);
-
-  svr.Get("/api/exports", [&](const httplib::Request& req, httplib::Response& r) {
-    if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
-    json items = json::array();
-    std::error_code ec;
-    if (fs::exists(exp_dir, ec)) {
-      for (const auto& e : fs::recursive_directory_iterator(exp_dir, ec)) {
-        if (!e.is_regular_file()) continue;
-        auto rel = fs::relative(e.path(), exp_dir, ec).generic_string();
-        items.push_back({{"path", rel}, {"size", e.file_size(ec)}, {"url", "/api/exports/file/" + rel}});
-      }
-    }
-    send_j(r, 200, {{"items", std::move(items)}});
-  });
-
-  svr.Get(R"(/api/exports/file/(.+))", [&](const httplib::Request& req, httplib::Response& r) {
-    if (!ok_auth(req, key)) return send_j(r, 401, {{"error", "Unauthorized"}});
-    auto target = resolve_under(exp_dir, req.matches[1].str());
-    std::error_code ec;
-    if (!target || !fs::is_regular_file(*target, ec)) return send_j(r, 404, {{"error", "Not found"}});
-    std::ifstream ifs(*target, std::ios::binary);
-    if (!ifs) return send_j(r, 404, {{"error", "Not found"}});
-    std::ostringstream os; os << ifs.rdbuf();
-    cors(r);
-    r.set_header("Content-Disposition", "attachment; filename=\"" + target->filename().string() + "\"");
-    r.status = 200;
-    r.set_content(os.str(), mime_of(target->extension().string()));
-  });
-
   svr.Get(R"(/api/reports/(\d+)/export)", [&](const httplib::Request& req, httplib::Response& r) {
     run_guarded(r, [&] {
       const auto account = accounts.authenticate(req);
@@ -570,9 +437,14 @@ int main(int argc, char** argv) {
       if (!id) return send_j(r, 400, {{"error", "Invalid report id"}});
       auto rep = db.get_report(*id, account ? account->id : 0);
       if (!rep) return send_j(r, 404, {{"error", "Not found"}});
-      const std::string scope = req.has_param("scope") ? req.get_param_value("scope") : "all";
-      const auto format = send_export(req, r, *rep, "", scope == "wrong");
-      if (!format.empty()) db.record_export(*id, format, scope);
+      const auto format = req.has_param("format") ? req.get_param_value("format") : "md";
+      const bool only_wrong = req.get_param_value("scope") == "wrong";
+      const auto file = up366::export_report(*rep, format, only_wrong);
+      if (!file) return send_j(r, 400, {{"error", "Bad format"}});
+      db.record_export(*id, format, only_wrong ? "wrong" : "all");
+      cors(r);
+      r.set_header("Content-Disposition", "attachment; filename=\"export." + format + "\"; filename*=UTF-8''" + uenc(file->name));
+      r.set_content(file->body, file->mime + "; charset=utf-8");
     });
   });
 

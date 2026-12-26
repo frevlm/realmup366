@@ -28,7 +28,7 @@ frontend/
     App.jsx         # 作业列表、天学网按需拉取和作业详情
     api.js          # API 封装，使用本站会话 Cookie
     collector.js    # 一键书签 / Console 同步脚本生成器
-    components/     # 手动导入与统计导出
+    components/     # 表单、控件与手动导入
     liquid-glass/   # 液体玻璃设计系统的 tokens、样式与 WebGL 渲染器，原样引入
     water.js        # 挂载水面，让水流向当前焦点
 deploy/
@@ -65,7 +65,7 @@ sudo systemd-run --wait --pipe --collect --uid=ubuntu \
 - `POST /api/account/up366` — 登录本站后，用天学网 Cookie 添加绑定或按 `up366Uid` 更新会话
 - `POST /api/account/logout` — 注销本站会话
 - `GET  /api/health` — 运行状态，认证后返回连接池与 writeback 指标
-- `GET  /api/overview` — 仪表盘聚合数据（统计、题型分布、同步历史、产出文件列表）
+- `GET  /api/overview` — 仪表盘聚合数据（统计、题型分布、同步历史）
 - `GET  /api/reports?q=&limit=&offset=` — 已保存作业列表
 - `GET  /api/up366/courses?up366Uid=` — 指定天学网账号的课程列表
 - `GET  /api/up366/assignments?up366Uid=&courseId=&limit=&offset=` — 选中课程的已完成作业摘要
@@ -75,37 +75,20 @@ sudo systemd-run --wait --pipe --collect --uid=ubuntu \
 - `GET  /api/reports/:id` — 获取完整报告详情
 - `PATCH /api/reports/:id` — 更新标题、标签、备注
 - `DELETE /api/reports/:id` — 删除报告
-- `GET  /api/reports/:id/export?format=&scope=all|wrong` — 单报告导出，见[导出格式](#导出格式)
+- `GET  /api/reports/:id/export?format=md|html|tsv|json&scope=all|wrong` — 导出单份作业。`html` 可打印或存为 PDF，`tsv` 是 Anki 卡片（正面、背面、标签），`json` 可以交给 `POST /api/reports` 重新导入
 - `GET  /api/questions?kind=&wrong=&q=&limit=&offset=` — 格式化题目筛选
 - `GET  /api/questions/wrong?kind=&q=&limit=&offset=` — 跨报告错题查询
 - `GET  /api/sync/keys` — 已同步 `sourceKey` 列表
 - `POST /api/sync/progress` — 上报/更新同步进度
-- `GET  /api/exports` — 自动产出文件列表（`formatted_all.*`、`wrong-book.*`、`kind_<type>.*`，四种格式都有）
-- `GET  /api/exports/formatted?format=&kind=&wrong=0|1&q=` — 导出所有符合筛选条件的题目，不写 `format` 时为 `json`
-- `GET  /api/exports/wrong-book?format=` — 下载错题总集
-- `GET  /api/exports/file/:name` — 下载自动产出文件（带路径穿越校验）
 - `GET  /api/admin/users?q=&offset=` — 管理员按用户名查找本站账号，每页 20 个
 - `POST /api/admin/users/:id/action` — 管理员提交 JSON 字段 `action`，支持 `grant-admin`、`revoke-admin`、`disable`、`enable`、`revoke-sessions`
 - `POST /api/admin/flush` — 刷新 `pg::writeback` 缓存
-- `POST /api/admin/reformat` — 重新格式化全部题目并重建导出文件
-
-### 导出格式
-
-所有导出和自动产出文件共用四种 `format`，内容和顺序一致：题号、题型、错题标记、得分，听力原文、题干、选项，我的作答、答案、解析。
-
-| `format` | 用途 |
-| --- | --- |
-| `md` | Markdown 文档，默认 |
-| `html` | 网页，可打印或另存为 PDF |
-| `tsv` | Anki 卡片，三列依次为正面、背面、标签（`up366 题型 标题 wrong`） |
-| `json` | 数据，`{title, onlyWrong, sections: [{title, questions}]}`，可以直接交给 `POST /api/reports` 重新导入 |
-
-`answers=0` 去掉答案和解析，`my=0` 去掉我的作答，`meta=0` 去掉错题标记和得分。文件名是标题加上题型、「（仅错题）」或「（空白卷）」。
+- `POST /api/admin/reformat` — 重新格式化全部题目
 
 ## CI/CD 与部署
 推送 `main` 或标签 `v*` 会触发 [`.github/workflows/release.yml`](./.github/workflows/release.yml)：
 1. 启动 PostgreSQL 18 服务，合并迁移后执行 `pg_tablegen` 与零手写 SQL 护栏检查，编译 C++20 服务端；
-2. 运行冒烟测试（健康检查、非法 ID `400`、路径穿越 `404`、入库、`overview`、`sync/progress`、`reformat`、`exports`、`writeback` flush、`PATCH`、`DELETE`）；
+2. 运行冒烟测试（健康检查、非法 ID `400`、路径穿越 `404`、入库、`overview`、`sync/progress`、`reformat`、单份作业导出、`writeback` flush、`PATCH`、`DELETE`）；
 3. 构建 React + Vite 前端；
 4. 打包 `bin/up366-server`、`bin/up366-collector`、`dist/` 与 `deploy/`，生成二进制发布包及其 SHA-256 校验文件；
 5. 通过 SSH 上传至远端 `mktemp -d` 临时目录，校验 SHA-256，再校验 Nginx 配置。保留 `up366-server.prev`、`dist.prev` 和部署期间使用的配置备份。发布阶段失败时恢复已有版本及配置。
@@ -124,7 +107,7 @@ GitHub Secrets：`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`，以及可选
 
 本站会话使用 `Secure`、`HttpOnly` Cookie，7 天后过期。登录、绑定、注销、按需导入及用户管理的 POST 接口需要请求头 `X-UP366-Request: 1`。用户管理接口需要管理员的本站会话。天学网密码只用于本次登录请求，天学网签发的 Cookie 加密保存在数据库中。
 
-旧版手动导入、维护和批量导出接口使用 `X-API-Key` 或 `Authorization: Bearer <key>`。旧报告由这些接口管理。本站登录用户可查看和导出自己按需拉取的单份报告。`/api/health` 可匿名探活，详细统计需要管理密钥。
+旧版手动导入和维护接口使用 `X-API-Key` 或 `Authorization: Bearer <key>`。旧报告由这些接口管理。本站登录用户可查看和导出自己按需拉取的单份报告。`/api/health` 可匿名探活，详细统计需要管理密钥。
 
 服务端需要 PostgreSQL、libcurl、libsodium 和 OpenSSL。Ubuntu 24.04 的运行包为 `libcurl4t64`、`libsodium23` 和 `libssl3t64`。部署时继续从 `/opt/up366/env` 读取 `UP366_PG_DSN` 和 `UP366_API_KEY`。GitHub Actions 首次部署会生成 `/opt/up366/account.env`，并以 `0600` 权限保存 32 字节加密密钥。手动部署时使用 `openssl rand -hex 32` 生成 `UP366_COOKIE_KEY` 并保存到该文件。升级和恢复数据库时使用同一把密钥。
 
