@@ -173,11 +173,11 @@ int main(int argc, char** argv) {
     std::cerr << "UP366_COOKIE_KEY must be 64 hexadecimal characters\n";
     return 1;
   }
-  // realtudy owns the accounts; with REALTUDY_KEY, wrong answers go there too.
-  const auto realtudy_url = env_s("REALTUDY_URL");
-  const auto realtudy_key = env_s("REALTUDY_KEY");
-  if (realtudy_url.empty()) {
-    std::cerr << "REALTUDY_URL is required\n";
+  // Accounts come from realtudy, and wrong answers go there.
+  const up366::Realtudy realtudy{env_s("REALTUDY_SITE", "https://study.revlm.com"), env_s("REALTUDY_URL"),
+                                 env_s("REALTUDY_KEY")};
+  if (realtudy.url.empty() || realtudy.key.empty()) {
+    std::cerr << "REALTUDY_URL and REALTUDY_KEY are required\n";
     return 1;
   }
   std::mutex assignment_import_mutex;
@@ -185,7 +185,7 @@ int main(int argc, char** argv) {
   if (dsn.empty()) { std::cerr << "UP366_PG_DSN is required\n"; return 1; }
 
   up366::Database db(dsn);
-  up366::Accounts accounts(db, cookie_key, realtudy_url);
+  up366::Accounts accounts(db, cookie_key, realtudy);
   db.migrate();
   std::jthread cache_cleanup([&db](std::stop_token stop) {
     std::mutex mutex;
@@ -201,10 +201,9 @@ int main(int argc, char** argv) {
       wake.wait_for(lock, stop, std::chrono::minutes(1), [] { return false; });
     }
   });
-  // Every 6 hours, each bound UP366 account's new finished assignments send their wrong
-  // choice and fill-in questions to its realtudy user.
+  // A minute after start and then every 6 hours, each bound UP366 account's new finished
+  // assignments send their wrong choice and fill-in questions to its realtudy user.
   std::jthread realtudy_push([&](std::stop_token stop) {
-    if (realtudy_key.empty()) return;
     std::mutex mutex;
     std::condition_variable_any wake;
     std::unique_lock lock(mutex);
@@ -221,9 +220,9 @@ int main(int argc, char** argv) {
               if (db.realtudy_pushed(binding.up366_uid, task_id)) continue;
               const auto items = up366::realtudy_items(up366::collector::fetch_assignment(session, course_id, task_id));
               if (!items.empty()) {
-                httplib::Client client(realtudy_url);
+                httplib::Client client(realtudy.url);
                 client.set_read_timeout(300);
-                const auto res = client.Post("/api/up366/items", {{"Authorization", "Bearer " + realtudy_key}},
+                const auto res = client.Post("/api/up366/items", {{"Authorization", "Bearer " + realtudy.key}},
                                              json{{"user", binding.realtudy_id}, {"items", items}}.dump(),
                                              "application/json");
                 if (!res || res->status != 200) throw std::runtime_error("realtudy did not take the items");

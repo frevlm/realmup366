@@ -108,10 +108,8 @@ INSERT INTO app_accounts (realtudy_id, username) VALUES (:realtudy_id, :username
 ON CONFLICT (realtudy_id) DO UPDATE SET username = EXCLUDED.username
 RETURNING id, username, is_admin, disabled;
 
--- name: cache_session :exec
-INSERT INTO app_sessions (token_hash, account_id, expires_at)
-VALUES (:token_hash, :account_id, now() + interval '5 minutes')
-ON CONFLICT (token_hash) DO NOTHING;
+-- name: create_session :exec
+INSERT INTO app_sessions (token_hash, account_id) VALUES (:token_hash, :account_id);
 
 -- name: realtudy_bindings :many
 SELECT b.account_id, a.realtudy_id AS "realtudy_id!", b.up366_uid

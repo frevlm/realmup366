@@ -50,16 +50,15 @@ export function Up366Form({ onSuccess, onAlternative, onCancel, uid }) {
   );
 }
 
-// Accounts live in realtudy; its sign-in page sends people back here.
+// Accounts come from realtudy: sign in there, and it sends the browser back here.
 export function AccountForm() {
-  const signIn = `https://study.revlm.com/login?${new URLSearchParams({ next: window.location.href })}`;
   return (
     <div className="login">
       <h1>UP366 作业中心</h1>
       <section className="lg-glass account-card">
-        <p>本站和 realtudy 用同一个账号。登录后会回到这里，错题也会自动送进 realtudy 复习。</p>
+        <p>用 realtudy 账号登录。登录后回到这里，做错的题也会自动送进 realtudy 复习。</p>
         <div className="button-row">
-          <a className="lg-liquid btn-liquid" ref={flowTo} href={signIn}>用 realtudy 账号登录</a>
+          <a className="lg-liquid btn-liquid" ref={flowTo} href="/api/account/realtudy/start">用 realtudy 登录</a>
         </div>
       </section>
     </div>

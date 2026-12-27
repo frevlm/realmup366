@@ -56,8 +56,8 @@ public:
   // Direct COUNT(*) structural stats + pool & writeback telemetry.
   HealthStats get_stats();
 
-  // The local account of a realtudy user, remembering its session for a few minutes.
-  std::optional<Account> realtudy_session(int64_t realtudy_id, const std::string& username,
+  // Signs a realtudy user in to their account here, made on their first visit; none when disabled.
+  std::optional<Account> realtudy_sign_in(int64_t realtudy_id, const std::string& username,
                                           const std::string& token_hash);
   std::vector<RealtudyBinding> realtudy_bindings();
   bool realtudy_pushed(int64_t uid, const std::string& task_id);

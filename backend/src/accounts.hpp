@@ -15,16 +15,23 @@
 
 namespace up366 {
 
+// Where realtudy is: site for the browser, url for this server, key for realtudy's realmup366 routes.
+struct Realtudy {
+  std::string site;
+  std::string url;
+  std::string key;
+};
+
 class Accounts {
 public:
-  Accounts(Database& db, const std::string& cookie_key, std::string realtudy_url);
+  Accounts(Database& db, const std::string& cookie_key, Realtudy realtudy);
   void mount(httplib::Server& server);
   std::optional<Account> authenticate(const httplib::Request& request);
-  void sign_out(const httplib::Request& request);
   int64_t binding_uid(const Account& account, const httplib::Request& request);
   collector::StudentSession upstream_session(const Account& account, int64_t uid);
 
 private:
+  void realtudy_callback(const httplib::Request& request, httplib::Response& response);
   void bind_native(const httplib::Request& request, httplib::Response& response, const Account& account);
   void save_binding(const httplib::Request& request, httplib::Response& response,
                     const Account& account, const collector::StudentSession& session);
@@ -40,7 +47,7 @@ private:
 
   Database& db_;
   std::array<unsigned char, crypto_aead_xchacha20poly1305_ietf_KEYBYTES> key_{};
-  std::string realtudy_url_;
+  Realtudy realtudy_;
   std::counting_semaphore<4> native_slots_{4};
   std::mutex attempts_mutex_;
   std::unordered_map<std::string, Attempts> attempts_;

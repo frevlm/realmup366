@@ -156,12 +156,12 @@ json Database::list_reports(const std::string& query, int limit, int offset) {
   return {{"items", std::move(items)}, {"total", total}, {"limit", limit}, {"offset", offset}};
 }
 
-std::optional<Account> Database::realtudy_session(int64_t realtudy_id, const std::string& username,
+std::optional<Account> Database::realtudy_sign_in(int64_t realtudy_id, const std::string& username,
                                                   const std::string& token_hash) {
   return pool_.transact([&](pg::conn& c) -> std::optional<Account> {
     auto row = db::realtudy_account(c, {.realtudy_id = realtudy_id, .username = username});
     if (row.disabled) return std::nullopt;
-    db::cache_session(c, {.token_hash = token_hash, .account_id = row.id});
+    db::create_session(c, {.token_hash = token_hash, .account_id = row.id});
     return Account{row.id, std::move(row.username).value_or(""), row.is_admin};
   });
 }

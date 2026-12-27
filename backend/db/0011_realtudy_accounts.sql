@@ -1,10 +1,10 @@
--- Accounts now live in realtudy (study.revlm.com). app_sessions only remembers a realtudy
--- session for a few minutes, and local names mirror realtudy's.
+-- Accounts now come from realtudy (study.revlm.com): people sign in there and are sent back. The
+-- accounts made here before are deleted, with their sessions, UP366 bindings and cached reports.
+DELETE FROM app_accounts;
 ALTER TABLE app_accounts
-    ADD COLUMN realtudy_id BIGINT UNIQUE,
-    DROP CONSTRAINT app_accounts_local_credentials,
+    ADD COLUMN realtudy_id BIGINT NOT NULL UNIQUE,
+    DROP COLUMN password_hash,
     DROP CONSTRAINT app_accounts_username_check;
-DELETE FROM app_sessions;
 
 -- Assignments whose wrong answers have gone to realtudy.
 CREATE TABLE realtudy_pushed (
