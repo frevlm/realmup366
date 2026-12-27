@@ -42,7 +42,7 @@ deploy/
 
 此次升级会从已有绑定补录天学网 UID，保留已有绑定和本站登录会话。从仅支持单一绑定的旧版本升级时，迁移会撤销当时已绑定账号的旧会话，相关用户需要重新登录本站。曾在预览中仅使用天学网登录的用户，需要注册本站账号后重新绑定。
 
-迁移 `0011_realtudy_accounts` 加上 `realtudy_id`，并清空旧的本站会话。原有账号要先搬到 realtudy、填好 `realtudy_id`，否则它的主人登录 realtudy 后会得到一个新的空账号，原来的绑定和缓存留在旧账号上。
+迁移 `0011_realtudy_accounts` 加上 `realtudy_id`，并清空旧的本站会话。原有账号要先用 [`deploy/move-accounts-to-realtudy.sh`](./deploy/move-accounts-to-realtudy.sh) 搬到 realtudy、填好 `realtudy_id`（用户名和密码照旧），否则它的主人登录 realtudy 后会得到一个新的空账号，原来的绑定和缓存留在旧账号上。
 
 ## 错题送进 realtudy
 
