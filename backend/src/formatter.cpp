@@ -340,54 +340,34 @@ std::optional<ExportFile> export_report(json report, const std::string& format, 
 }
 
 json realtudy_items(const json& report) {
-  static const std::regex blank(R"(_+\(\d+\)_+)"), numbered(R"(^\s*\d+\s*-\s*)"), separator(R"([,，、;；\s]+)");
+  static const std::regex blank(R"(_+\(\d+\)_+)"), numbered(R"(^\d+- )"), slash(R"(\s*/\s*)");
   json items = json::array();
   for (const auto& section : report.value("sections", json::array())) {
     for (const auto& raw : section.value("questions", json::array())) {
       const auto q = format_question(raw, jstr(section, "title"));
-      if (!q.is_wrong || q.extra.contains("media") || q.extra.contains("transcript")) continue;
+      const bool fill = q.kind == "fill_blank" && raw.value("blanks", json::array()).size() <= 1;
+      if (!q.is_wrong || !q.extra.empty() || (q.kind != "choice" && !fill)) continue;
       // The analysis ends with the teacher's comment, which may name the student.
-      const auto comment = q.analysis.find("批注：");
-      json body = {{"question", std::regex_replace(q.stem_blank, blank, "____")},
-                   {"explain", trim(q.analysis.substr(0, comment))}, {"source", "up366"}};
-      json answer = json::array();
-      if (q.kind == "choice") {
-        json options = json::array(), labels = json::array();
+      json body = {{"kind", fill ? "fill" : "choice"}, {"question", std::regex_replace(q.stem_blank, blank, "____")},
+                   {"explain", trim(q.analysis.substr(0, q.analysis.find("批注：")))}, {"source", "up366"}};
+      json& answer = body["answer"] = json::array();
+      if (fill) { // "1- who/that": every accepted answer
+        const auto text = std::regex_replace(trim(q.answer), numbered, "");
+        for (std::sregex_token_iterator it(text.begin(), text.end(), slash, -1), end; it != end; ++it)
+          if (it->length()) answer.push_back(it->str());
+        if (body["question"].get<std::string>().find("____") == std::string::npos) continue;
+      } else { // "C" or "AC": the options' places
+        std::string labels;
         for (const auto& option : raw.value("options", json::array())) {
-          options.push_back(jstr(option, "content"));
-          labels.push_back(jstr(option, "label"));
+          body["options"].push_back(jstr(option, "content"));
+          labels += jstr(option, "label").substr(0, 1);
         }
-        // "C", "A, C" or "AC"
-        for (std::sregex_token_iterator it(q.answer.begin(), q.answer.end(), separator, -1), end; it != end; ++it) {
-          const std::string token = *it;
-          if (token.empty()) continue;
-          const auto at = std::find(labels.begin(), labels.end(), token);
-          if (at != labels.end()) { answer.push_back(at - labels.begin()); continue; }
-          for (const char c : token) {
-            const auto letter = std::find(labels.begin(), labels.end(), std::string(1, c));
-            if (letter == labels.end()) { answer = json::array(); break; }
-            answer.push_back(letter - labels.begin());
-          }
-          if (answer.empty()) break;
-        }
-        if (options.size() < 2) answer = json::array();
-        body["kind"] = "choice";
-        body["options"] = std::move(options);
-      } else if (q.kind == "fill_blank" && raw.value("blanks", json::array()).size() <= 1) {
-        // "1- who/that": every accepted answer
-        const auto text = std::regex_replace(q.answer, numbered, "");
-        for (size_t start = 0; start <= text.size();) {
-          const auto stop = std::min(text.find('/', start), text.size());
-          if (auto one = trim(text.substr(start, stop - start)); !one.empty()) answer.push_back(std::move(one));
-          start = stop + 1;
-        }
-        if (body["question"].get<std::string>().find("____") == std::string::npos) answer = json::array();
-        body["kind"] = "fill";
+        for (const char c : q.answer)
+          if (std::isupper(static_cast<unsigned char>(c)) && labels.find(c) != std::string::npos)
+            answer.push_back(labels.find(c));
+        if (labels.size() < 2) continue;
       }
-      if (answer.empty()) continue;
-      body["answer"] = std::move(answer);
-      if (body["explain"] == "") body.erase("explain");
-      items.push_back({{"subject", "en"}, {"body", std::move(body)}});
+      if (!answer.empty()) items.push_back({{"subject", "en"}, {"body", std::move(body)}});
     }
   }
   return items;

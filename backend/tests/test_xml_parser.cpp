@@ -146,7 +146,7 @@ void test_realtudy_items() {
       "question": "My brother ____ here since 2019.", "options": ["lives", "lived", "has lived"],
       "answer": [2], "explain": "since 2019 用现在完成时。", "source": "up366"}})json"),
       "choice: options without letters, answer as an index, no teacher comment");
-  require(items.at(1).at("body") == json::parse(R"json({"kind": "fill", "source": "up366",
+  require(items.at(1).at("body") == json::parse(R"json({"kind": "fill", "source": "up366", "explain": "",
       "question": "It is ____ (wide) than it looks.", "answer": ["wider", "broader"]})json"),
       "fill-in: every accepted answer");
 }

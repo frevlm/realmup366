@@ -179,19 +179,17 @@ void Accounts::clear_attempts(const std::string& key) {
   attempts_.erase(key);
 }
 
-// Back from realtudy with a one-time code: trade it for who signed in, then sign them in here.
+// Back from realtudy with a one-day realtudy session as the code: read who it is, sign that session
+// out, and sign them in here.
 void Accounts::realtudy_callback(const httplib::Request& request, httplib::Response& response) {
   const auto state = cookie(request, kStateCookie);
   if (state.empty() || request.get_param_value("state") != state)
     return respond(response, 400, {{"error", "登录已过期，请重新登录"}});
   httplib::Client client(realtudy_.url);
-  client.set_connection_timeout(5);
-  client.set_read_timeout(10);
-  client.set_bearer_token_auth(realtudy_.key);
-  const auto answer = client.Post("/api/up366/user", json{{"code", request.get_param_value("code")}}.dump(),
-                                  "application/json");
-  const auto user = answer && answer->status == 200
-      ? json::parse(answer->body, nullptr, false).value("data", json::object()) : json::object();
+  const httplib::Headers code = {{"Cookie", "realtudy_session=" + request.get_param_value("code")}};
+  const auto me = client.Get("/api/auth/me", code);
+  client.Post("/api/auth/signout", code, "", "application/json");
+  const auto user = me && me->status == 200 ? json::parse(me->body, nullptr, false).value("data", json::object()) : json();
   if (!user.is_object() || !user.value("id", json()).is_number_integer() || !user.value("username", json()).is_string())
     return respond(response, 502, {{"error", "realtudy 没有确认登录，请重新登录"}});
   auto token = new_token();
