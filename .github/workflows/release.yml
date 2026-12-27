@@ -63,7 +63,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DFETCHCONTENT_SOURCE_DIR_LIBPG=/tmp/libpg \
             -DUP366_GENERATED_DIR="$(pwd)/backend/src/generated"
-          cmake --build backend/build --target up366-server up366-parser-test -j "$(nproc)"
+          cmake --build backend/build --target up366-server up366-parser-test up366-request-test -j "$(nproc)"
           ctest --test-dir backend/build --output-on-failure
           strip backend/build/up366-server
           ls -lh backend/build/up366-server

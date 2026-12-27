@@ -212,10 +212,9 @@ void Accounts::bind_native(const httplib::Request& request, httplib::Response& r
   const auto body = json::parse(request.body, nullptr, false);
   const auto username = string_field(body, "username");
   const auto password = string_field(body, "password");
-  const auto captcha_token = string_field(body, "captchaToken");
   if (username.empty() || username.size() > 120 || username.find_first_of(" \t\r\n") != std::string::npos ||
-      password.empty() || password.size() > 60 || captcha_token.empty() || captcha_token.size() > 4096)
-    return respond(response, 400, {{"error", "请输入天学网账号和密码，并完成滑块验证"}});
+      password.empty() || password.size() > 60)
+    return respond(response, 400, {{"error", "请输入天学网账号和密码"}});
 
   if (!native_slots_.try_acquire()) return respond(response, 429, {{"error", "登录服务繁忙，请稍后重试"}});
   struct Slot {
@@ -227,7 +226,7 @@ void Accounts::bind_native(const httplib::Request& request, httplib::Response& r
     if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
   if (!allow_attempt(key)) return respond(response, 429, {{"error", "尝试次数过多，请稍后重试"}});
 
-  const auto session = collector::login_student(username, password, captcha_token);
+  const auto session = collector::login_student(username, password);
   if (!valid_cookie(session.cookie)) return respond(response, 502, {{"error", "天学网返回的登录会话无效"}});
   clear_attempts(key);
   save_binding(request, response, account, session);
