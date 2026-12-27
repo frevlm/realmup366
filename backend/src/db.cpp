@@ -116,6 +116,7 @@ void Database::migrate() {
       {"0008_up366_bindings", kMigration0008Sql},
       {"0009_account_admin", kMigration0009Sql},
       {"0010_up366_users", kMigration0010Sql},
+      {"0011_realtudy_accounts", kMigration0011Sql},
   }});
 }
 
@@ -155,29 +156,31 @@ json Database::list_reports(const std::string& query, int limit, int offset) {
   return {{"items", std::move(items)}, {"total", total}, {"limit", limit}, {"offset", offset}};
 }
 
-bool Database::create_account(const std::string& username, const std::string& password_hash,
-                              const std::string& token_hash) {
-  return pool_.transact([&](pg::conn& c) {
-    const auto account = db::create_account(c, {.username = username, .password_hash = password_hash});
-    if (!account) return false;
-    db::create_session(c, {.token_hash = token_hash, .account_id = account->id});
-    return true;
+std::optional<Account> Database::realtudy_session(int64_t realtudy_id, const std::string& username,
+                                                  const std::string& token_hash) {
+  return pool_.transact([&](pg::conn& c) -> std::optional<Account> {
+    auto row = db::realtudy_account(c, {.realtudy_id = realtudy_id, .username = username});
+    if (row.disabled) return std::nullopt;
+    db::cache_session(c, {.token_hash = token_hash, .account_id = row.id});
+    return Account{row.id, std::move(row.username).value_or(""), row.is_admin};
   });
 }
 
-std::optional<AccountCredentials> Database::account_credentials(const std::string& username) {
+std::vector<RealtudyBinding> Database::realtudy_bindings() {
   pg::conn c(pool_);
-  if (auto account = db::account_credentials(c, username); account && account->password_hash)
-    return AccountCredentials{account->id, std::move(*account->password_hash)};
-  return std::nullopt;
+  std::vector<RealtudyBinding> out;
+  for (const auto& row : db::realtudy_bindings(c)) out.push_back({row.account_id, row.realtudy_id, row.up366_uid});
+  return out;
 }
 
-bool Database::create_session(int64_t account_id, const std::string& token_hash) {
-  return pool_.transact([&](pg::conn& c) {
-    if (!db::lock_enabled_account(c, account_id)) return false;
-    db::create_session(c, {.token_hash = token_hash, .account_id = account_id});
-    return true;
-  });
+bool Database::realtudy_pushed(int64_t uid, const std::string& task_id) {
+  pg::conn c(pool_);
+  return db::was_pushed(c, {.up366_uid = uid, .study_task_id = task_id}).has_value();
+}
+
+void Database::mark_realtudy_pushed(int64_t uid, const std::string& task_id) {
+  pg::conn c(pool_);
+  db::mark_realtudy_pushed(c, {.up366_uid = uid, .study_task_id = task_id});
 }
 
 std::optional<Account> Database::session_account(const std::string& token_hash) {

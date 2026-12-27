@@ -477,7 +477,7 @@ export default function App() {
           ? <Failure message={session.error} onRetry={() => setAttempt((value) => value + 1)} />
           : <p className="list-message" role="status">正在检查登录状态…</p>
       )}
-      {account === null && <AccountForm onLogin={setAccount} />}
+      {account === null && <AccountForm />}
       {account && <Workspace account={account}
         onAccount={(profile) => setAccount((current) => current === account ? profile : current)}
         onLogout={() => setAccount(null)} />}

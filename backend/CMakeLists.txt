@@ -76,6 +76,7 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0007_up366_login.sql" UP366_MIGRATION_
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0008_up366_bindings.sql" UP366_MIGRATION_0008_SQL)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0009_account_admin.sql" UP366_MIGRATION_0009_SQL)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0010_up366_users.sql" UP366_MIGRATION_0010_SQL)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/db/0011_realtudy_accounts.sql" UP366_MIGRATION_0011_SQL)
 configure_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/src/schema_sql.hpp.in"
   "${CMAKE_CURRENT_BINARY_DIR}/generated/schema_sql.hpp"
@@ -84,7 +85,7 @@ configure_file(
 target_include_directories(up366-server PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 enable_testing()
-add_executable(up366-parser-test tests/test_xml_parser.cpp src/xml_parser.cpp)
+add_executable(up366-parser-test tests/test_xml_parser.cpp src/xml_parser.cpp src/formatter.cpp)
 target_include_directories(up366-parser-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${nlohmann_json_SOURCE_DIR}")
 target_compile_options(up366-parser-test PRIVATE -Wall -Wextra)
 add_test(NAME xml_parser_tests COMMAND up366-parser-test)

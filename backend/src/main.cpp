@@ -36,11 +36,6 @@ std::string env_s(const char* k, const std::string& d = "") {
   return (v && *v) ? v : d;
 }
 
-std::string lower_ascii(std::string s) {
-  for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return s;
-}
-
 void send_j(httplib::Response& r, int st, const json& b) {
   r.status = st;
   r.set_content(b.dump(), "application/json; charset=utf-8");
@@ -142,7 +137,7 @@ int main(int argc, char** argv) {
     try {
       up366::Database db(dsn);
       db.migrate();
-      const auto username = lower_ascii(argv[2]);
+      const std::string username = argv[2];
       const auto result = db.grant_admin(username);
       if (result == up366::AccountChange::ok) {
         std::cout << "Administrator access enabled for " << username << '\n';
@@ -178,12 +173,19 @@ int main(int argc, char** argv) {
     std::cerr << "UP366_COOKIE_KEY must be 64 hexadecimal characters\n";
     return 1;
   }
+  // realtudy owns the accounts; with REALTUDY_KEY, wrong answers go there too.
+  const auto realtudy_url = env_s("REALTUDY_URL");
+  const auto realtudy_key = env_s("REALTUDY_KEY");
+  if (realtudy_url.empty()) {
+    std::cerr << "REALTUDY_URL is required\n";
+    return 1;
+  }
   std::mutex assignment_import_mutex;
   std::unordered_set<std::string> assignment_imports_in_flight;
   if (dsn.empty()) { std::cerr << "UP366_PG_DSN is required\n"; return 1; }
 
   up366::Database db(dsn);
-  up366::Accounts accounts(db, cookie_key);
+  up366::Accounts accounts(db, cookie_key, realtudy_url);
   db.migrate();
   std::jthread cache_cleanup([&db](std::stop_token stop) {
     std::mutex mutex;
@@ -197,6 +199,42 @@ int main(int argc, char** argv) {
         std::cerr << "[up366-server] assignment cache cleanup failed: " << e.what() << '\n';
       }
       wake.wait_for(lock, stop, std::chrono::minutes(1), [] { return false; });
+    }
+  });
+  // Every 6 hours, each bound UP366 account's new finished assignments send their wrong
+  // choice and fill-in questions to its realtudy user.
+  std::jthread realtudy_push([&](std::stop_token stop) {
+    if (realtudy_key.empty()) return;
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    std::unique_lock lock(mutex);
+    for (auto wait = std::chrono::minutes(1); !wake.wait_for(lock, stop, wait, [] { return false; }) &&
+         !stop.stop_requested(); wait = std::chrono::hours(6)) {
+      for (const auto& binding : db.realtudy_bindings()) {
+        try {
+          const auto session = accounts.upstream_session({binding.account_id, "", false}, binding.up366_uid);
+          for (const auto& course : up366::collector::list_courses(session)["items"]) {
+            const auto course_id = course["id"].get<int64_t>();
+            for (const auto& task : up366::collector::list_assignments(session, course_id, 20, 0)["items"]) {
+              const auto task_id = task["id"].get<std::string>();
+              if (stop.stop_requested()) return;
+              if (db.realtudy_pushed(binding.up366_uid, task_id)) continue;
+              const auto items = up366::realtudy_items(up366::collector::fetch_assignment(session, course_id, task_id));
+              if (!items.empty()) {
+                httplib::Client client(realtudy_url);
+                client.set_read_timeout(300);
+                const auto res = client.Post("/api/up366/items", {{"Authorization", "Bearer " + realtudy_key}},
+                                             json{{"user", binding.realtudy_id}, {"items", items}}.dump(),
+                                             "application/json");
+                if (!res || res->status != 200) throw std::runtime_error("realtudy did not take the items");
+              }
+              db.mark_realtudy_pushed(binding.up366_uid, task_id);
+            }
+          }
+        } catch (const std::exception& e) {
+          std::cerr << "[up366-server] realtudy push for UID " << binding.up366_uid << " stopped: " << e.what() << '\n';
+        }
+      }
     }
   });
   g_t0 = std::chrono::steady_clock::now();

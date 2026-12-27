@@ -17,14 +17,14 @@ namespace up366 {
 
 class Accounts {
 public:
-  Accounts(Database& db, const std::string& cookie_key);
+  Accounts(Database& db, const std::string& cookie_key, std::string realtudy_url);
   void mount(httplib::Server& server);
   std::optional<Account> authenticate(const httplib::Request& request);
+  void sign_out(const httplib::Request& request);
   int64_t binding_uid(const Account& account, const httplib::Request& request);
   collector::StudentSession upstream_session(const Account& account, int64_t uid);
 
 private:
-  void credentials(const httplib::Request& request, httplib::Response& response, bool registering);
   void bind_native(const httplib::Request& request, httplib::Response& response, const Account& account);
   void save_binding(const httplib::Request& request, httplib::Response& response,
                     const Account& account, const collector::StudentSession& session);
@@ -40,8 +40,7 @@ private:
 
   Database& db_;
   std::array<unsigned char, crypto_aead_xchacha20poly1305_ietf_KEYBYTES> key_{};
-  std::string dummy_hash_;
-  std::counting_semaphore<2> password_slots_{2};
+  std::string realtudy_url_;
   std::counting_semaphore<4> native_slots_{4};
   std::mutex attempts_mutex_;
   std::unordered_map<std::string, Attempts> attempts_;

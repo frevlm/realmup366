@@ -33,9 +33,10 @@ struct Account {
   bool is_admin;
 };
 
-struct AccountCredentials {
-  int64_t id;
-  std::string password_hash;
+struct RealtudyBinding {
+  int64_t account_id;
+  int64_t realtudy_id;
+  int64_t up366_uid;
 };
 
 enum class AccountAction { grant_admin, revoke_admin, disable, enable, revoke_sessions };
@@ -55,10 +56,12 @@ public:
   // Direct COUNT(*) structural stats + pool & writeback telemetry.
   HealthStats get_stats();
 
-  bool create_account(const std::string& username, const std::string& password_hash,
-                      const std::string& token_hash);
-  std::optional<AccountCredentials> account_credentials(const std::string& username);
-  bool create_session(int64_t account_id, const std::string& token_hash);
+  // The local account of a realtudy user, remembering its session for a few minutes.
+  std::optional<Account> realtudy_session(int64_t realtudy_id, const std::string& username,
+                                          const std::string& token_hash);
+  std::vector<RealtudyBinding> realtudy_bindings();
+  bool realtudy_pushed(int64_t uid, const std::string& task_id);
+  void mark_realtudy_pushed(int64_t uid, const std::string& task_id);
   std::optional<Account> session_account(const std::string& token_hash);
   void delete_session(const std::string& token_hash);
   void delete_expired_sessions();

@@ -103,20 +103,27 @@ SELECT
     COALESCE((SELECT SUM(view_count) FROM reports), 0)::bigint AS "views!",
     COALESCE((SELECT SUM(export_count) FROM reports), 0)::bigint AS "exports!";
 
--- name: create_account :opt
-INSERT INTO app_accounts (username, password_hash)
-VALUES (:username, :password_hash)
-ON CONFLICT (username) DO NOTHING
-RETURNING id;
+-- name: realtudy_account :one
+INSERT INTO app_accounts (realtudy_id, username) VALUES (:realtudy_id, :username)
+ON CONFLICT (realtudy_id) DO UPDATE SET username = EXCLUDED.username
+RETURNING id, username, is_admin, disabled;
 
--- name: account_credentials :opt
-SELECT id, password_hash FROM app_accounts WHERE username = :username;
+-- name: cache_session :exec
+INSERT INTO app_sessions (token_hash, account_id, expires_at)
+VALUES (:token_hash, :account_id, now() + interval '5 minutes')
+ON CONFLICT (token_hash) DO NOTHING;
 
--- name: create_session :exec
-INSERT INTO app_sessions (token_hash, account_id) VALUES (:token_hash, :account_id);
+-- name: realtudy_bindings :many
+SELECT b.account_id, a.realtudy_id AS "realtudy_id!", b.up366_uid
+FROM up366_bindings b JOIN app_accounts a ON a.id = b.account_id
+WHERE a.realtudy_id IS NOT NULL AND NOT a.disabled;
 
--- name: lock_enabled_account :opt
-SELECT id FROM app_accounts WHERE id = :id AND NOT disabled FOR UPDATE;
+-- name: was_pushed :opt
+SELECT up366_uid FROM realtudy_pushed WHERE up366_uid = :up366_uid AND study_task_id = :study_task_id;
+
+-- name: mark_realtudy_pushed :exec
+INSERT INTO realtudy_pushed (up366_uid, study_task_id) VALUES (:up366_uid, :study_task_id)
+ON CONFLICT DO NOTHING;
 
 -- name: session_account :opt
 SELECT a.id, a.username, a.is_admin
@@ -128,7 +135,7 @@ WHERE s.token_hash = :token_hash AND s.expires_at > now() AND a.username IS NOT 
 SELECT a.id, a.username, a.is_admin, a.disabled,
        (SELECT count(*) FROM up366_bindings b WHERE b.account_id = a.id) AS "binding_count!"
 FROM app_accounts a
-WHERE a.username IS NOT NULL AND strpos(a.username, :search::text) > 0
+WHERE a.username IS NOT NULL AND strpos(lower(a.username), lower(:search::text)) > 0
 ORDER BY a.id DESC
 LIMIT :limit OFFSET :offset;
 

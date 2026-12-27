@@ -1,3 +1,4 @@
+#include "formatter.hpp"
 #include "xml_parser.hpp"
 
 #include <iostream>
@@ -126,12 +127,37 @@ void test_parser_edge_cases() {
           "math inequalities in XML question text should survive parsing");
 }
 
+void test_realtudy_items() {
+  const auto items = up366::realtudy_items(json::parse(R"json({"sections": [
+    {"title": "单项选择", "questions": [
+      {"type": "单选题", "isWrong": true, "stemBlank": "My brother ____(1)____ here since 2019.",
+       "options": [{"label": "A", "content": "lives"}, {"label": "B", "content": "lived"},
+                   {"label": "C", "content": "has lived"}],
+       "answer": "C", "analysis": "since 2019 用现在完成时。\n\n批注：Tom 加油"},
+      {"type": "单选题", "isWrong": false, "stemBlank": "Right one", "answer": "A",
+       "options": [{"label": "A", "content": "x"}, {"label": "B", "content": "y"}]}]},
+    {"title": "一、填空题", "questions": [
+      {"type": "填空题", "isWrong": true, "stemBlank": "It is ____(1)____ (wide) than it looks.",
+       "blanks": [{"index": "1", "value": "wide", "status": "error"}], "answer": "1- wider/broader"},
+      {"type": "听力填空", "isWrong": true, "stemBlank": "____(1)____", "answer": "x",
+       "media": {"audio": [{"url": "https://example.com/a.mp3"}]}}]}]})json"));
+  require(items.size() == 2, "a wrong choice and a wrong fill-in go to realtudy, nothing else");
+  require(items.at(0) == json::parse(R"json({"subject": "en", "body": {"kind": "choice",
+      "question": "My brother ____ here since 2019.", "options": ["lives", "lived", "has lived"],
+      "answer": [2], "explain": "since 2019 用现在完成时。", "source": "up366"}})json"),
+      "choice: options without letters, answer as an index, no teacher comment");
+  require(items.at(1).at("body") == json::parse(R"json({"kind": "fill", "source": "up366",
+      "question": "It is ____ (wide) than it looks.", "answer": ["wider", "broader"]})json"),
+      "fill-in: every accepted answer");
+}
+
 } // namespace
 
 int main() {
   try {
     test_report();
     test_parser_edge_cases();
+    test_realtudy_items();
     require(!up366::collector::parse_report_v2(json{{"data", {{"paperInfo", json::object()}}}}, "vocab-pk"),
             "a report without a structured paper should be skipped");
     require(up366::collector::extract_transcript_from_attachment(

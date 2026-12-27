@@ -7,7 +7,8 @@
 namespace up366 {
 namespace {
 
-constexpr std::string_view kCookieName = "__Host-up366_session";
+// realtudy signs people in and sets this cookie for all of revlm.com.
+constexpr std::string_view kCookieName = "realtudy_session";
 constexpr size_t kTokenSize = 32;
 constexpr size_t kMaxCookieSize = 8192;
 constexpr size_t kNonceSize = crypto_aead_xchacha20poly1305_ietf_NPUBBYTES;
@@ -31,12 +32,6 @@ bool unhex(std::string_view input, unsigned char* output, size_t size) {
       sodium_hex2bin(output, size, input.data(), input.size(), nullptr, nullptr, nullptr) == 0;
 }
 
-std::string new_token() {
-  std::array<unsigned char, kTokenSize> bytes{};
-  randombytes_buf(bytes.data(), bytes.size());
-  return hex(bytes.data(), bytes.size());
-}
-
 std::string token_hash(std::string_view token) {
   std::array<unsigned char, kTokenSize> bytes{};
   if (!unhex(token, bytes.data(), bytes.size())) return {};
@@ -45,7 +40,7 @@ std::string token_hash(std::string_view token) {
   return hex(hash.data(), hash.size());
 }
 
-std::string request_token_hash(const httplib::Request& request) {
+std::string request_token(const httplib::Request& request) {
   const auto header = request.get_header_value("Cookie");
   std::string_view remaining = header;
   while (!remaining.empty()) {
@@ -56,7 +51,7 @@ std::string request_token_hash(const httplib::Request& request) {
       part.remove_prefix(start);
       const auto equal = part.find('=');
       if (equal != std::string_view::npos && part.substr(0, equal) == kCookieName)
-        return token_hash(part.substr(equal + 1));
+        return std::string(part.substr(equal + 1));
     }
     if (end == std::string_view::npos) break;
     remaining.remove_prefix(end + 1);
@@ -64,33 +59,11 @@ std::string request_token_hash(const httplib::Request& request) {
   return {};
 }
 
-void session_cookie(httplib::Response& response, const std::string& token) {
-  response.set_header("Set-Cookie", std::string(kCookieName) + "=" + token +
-      "; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=" + (token.empty() ? "0" : "604800"));
-}
-
-std::string password_hash(std::string_view password) {
-  std::array<char, crypto_pwhash_STRBYTES> hash{};
-  if (crypto_pwhash_str(hash.data(), password.data(), password.size(),
-                        crypto_pwhash_OPSLIMIT_INTERACTIVE, crypto_pwhash_MEMLIMIT_INTERACTIVE) != 0)
-    throw std::runtime_error("Password hashing failed");
-  return hash.data();
-}
+std::string request_token_hash(const httplib::Request& request) { return token_hash(request_token(request)); }
 
 std::string string_field(const json& body, const char* name) {
   const auto it = body.find(name);
   return it != body.end() && it->is_string() ? it->get<std::string>() : "";
-}
-
-std::string normalized_username(std::string username) {
-  for (char& c : username)
-    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-  return username;
-}
-
-bool valid_username_chars(std::string_view username) {
-  return username.size() <= 32 &&
-      username.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") == std::string_view::npos;
 }
 
 template <class Int>
@@ -129,18 +102,6 @@ std::string binding_owner(int64_t account_id, int64_t uid) {
   return std::to_string(account_id) + ":" + std::to_string(uid);
 }
 
-std::string client_ip(const httplib::Request& request) {
-  std::string_view ip = request.get_header_value("X-Real-IP");
-  const auto start = ip.find_first_not_of(" \t");
-  if (start == std::string_view::npos) return {};
-  ip.remove_prefix(start);
-  const auto end = ip.find_last_not_of(" \t");
-  if (end != std::string_view::npos) ip = ip.substr(0, end + 1);
-  if (ip.empty() || ip.size() > 64) return {};
-  if (ip.find_first_not_of("0123456789abcdefABCDEF.:") != std::string_view::npos) return {};
-  return std::string(ip);
-}
-
 template <class F>
 void handle(httplib::Response& response, F&& fn) {
   response.set_header("Cache-Control", "no-store");
@@ -160,16 +121,39 @@ bool account_write_allowed(const httplib::Request& request) {
   return request.get_header_value("X-UP366-Request") == "1";
 }
 
-Accounts::Accounts(Database& db, const std::string& cookie_key) : db_(db) {
+Accounts::Accounts(Database& db, const std::string& cookie_key, std::string realtudy_url)
+    : db_(db), realtudy_url_(std::move(realtudy_url)) {
   if (sodium_init() < 0) throw std::runtime_error("libsodium initialization failed");
   if (!unhex(cookie_key, key_.data(), key_.size()))
     throw std::invalid_argument("UP366_COOKIE_KEY must be 64 hexadecimal characters");
-  dummy_hash_ = password_hash(new_token());
 }
 
 std::optional<Account> Accounts::authenticate(const httplib::Request& request) {
-  const auto hash = request_token_hash(request);
-  return hash.empty() ? std::nullopt : db_.session_account(hash);
+  const auto token = request_token(request);
+  const auto hash = token_hash(token);
+  if (hash.empty()) return std::nullopt;
+  if (auto account = db_.session_account(hash)) return account;
+  // Ask realtudy who this cookie belongs to.
+  httplib::Client client(realtudy_url_);
+  client.set_connection_timeout(5);
+  client.set_read_timeout(10);
+  const auto response = client.Get("/api/auth/me", {{"Cookie", std::string(kCookieName) + "=" + token}});
+  if (!response || response->status != 200) return std::nullopt;
+  const auto me = json::parse(response->body, nullptr, false);
+  const auto user = me.is_object() ? me.value("data", json::object()) : json::object();
+  if (!user.is_object() || !user.value("id", json()).is_number_integer() || !user.value("username", json()).is_string())
+    return std::nullopt;
+  return db_.realtudy_session(user["id"].get<int64_t>(), user["username"].get<std::string>(), hash);
+}
+
+void Accounts::sign_out(const httplib::Request& request) {
+  const auto token = request_token(request);
+  const auto hash = token_hash(token);
+  if (hash.empty()) return;
+  db_.delete_session(hash);
+  httplib::Client client(realtudy_url_);
+  client.set_connection_timeout(5);
+  client.Post("/api/auth/signout", {{"Cookie", std::string(kCookieName) + "=" + token}}, "", "application/json");
 }
 
 bool Accounts::allow_attempt(const std::string& key, int limit) {
@@ -199,44 +183,6 @@ bool Accounts::allow_attempt(const std::string& key, int limit) {
 void Accounts::clear_attempts(const std::string& key) {
   std::lock_guard lock(attempts_mutex_);
   attempts_.erase(key);
-}
-
-void Accounts::credentials(const httplib::Request& request, httplib::Response& response, bool registering) {
-  const auto body = json::parse(request.body, nullptr, false);
-  const auto username = normalized_username(string_field(body, "username"));
-  const auto password = string_field(body, "password");
-  if (username.size() < 3 || !valid_username_chars(username) ||
-      password.size() < 12 || password.size() > 128)
-    return respond(response, 400, {{"error", "用户名需为 3–32 位字母、数字或下划线，密码需为 12–128 字节"}});
-
-  // Restrict concurrent Argon2 operations to fit the service's memory budget.
-  if (!password_slots_.try_acquire())
-    return respond(response, 429, {{"error", "登录服务繁忙，请稍后重试"}});
-  struct Slot {
-    std::counting_semaphore<2>& semaphore;
-    ~Slot() { semaphore.release(); }
-  } slot{password_slots_};
-  const auto ip = client_ip(request);
-  if (!ip.empty() && !allow_attempt("ip:" + ip, 30))
-    return respond(response, 429, {{"error", "尝试次数过多，请稍后重试"}});
-  if (!allow_attempt(username, 10))
-    return respond(response, 429, {{"error", "尝试次数过多，请稍后重试"}});
-
-  auto token = new_token();
-  const auto hash = token_hash(token);
-  if (registering) {
-    if (!db_.create_account(username, password_hash(password), hash))
-      return respond(response, 409, {{"error", "这个用户名已被注册"}});
-  } else {
-    const auto credentials = db_.account_credentials(username);
-    const auto& stored = credentials ? credentials->password_hash : dummy_hash_;
-    const bool valid = crypto_pwhash_str_verify(stored.c_str(), password.data(), password.size()) == 0;
-    if (!credentials || !valid || !db_.create_session(credentials->id, hash))
-      return respond(response, 401, {{"error", "用户名或密码有误，或账号已停用"}});
-  }
-  clear_attempts(username);
-  session_cookie(response, token);
-  respond(response, registering ? 201 : 200, {{"ok", true}});
 }
 
 void Accounts::bind_native(const httplib::Request& request, httplib::Response& response, const Account& account) {
@@ -336,16 +282,13 @@ void Accounts::mount(httplib::Server& server) {
       });
     };
   };
-  server.Post("/api/account/register", write([this](const auto& req, auto& res) { credentials(req, res, true); }));
-  server.Post("/api/account/login", write([this](const auto& req, auto& res) { credentials(req, res, false); }));
   server.Post("/api/account/up366/bind", write([this](const auto& req, auto& res) {
     const auto account = authenticate(req);
     if (!account) return respond(res, 401, {{"error", "请先登录本站账号"}, {"code", "session_required"}});
     bind_native(req, res, *account);
   }));
   server.Post("/api/account/logout", write([this](const auto& req, auto& res) {
-    if (const auto hash = request_token_hash(req); !hash.empty()) db_.delete_session(hash);
-    session_cookie(res, "");
+    sign_out(req);
     respond(res, 200, {{"ok", true}});
   }));
   server.Get("/api/account", [this](const auto& req, auto& res) {
@@ -366,10 +309,10 @@ void Accounts::mount(httplib::Server& server) {
   server.Get("/api/admin/users", [this](const auto& req, auto& res) {
     handle(res, [&] {
       if (!require_admin(authenticate(req), res)) return;
-      const auto search = normalized_username(req.get_param_value("q"));
+      const auto search = req.get_param_value("q");
       const auto offset = req.has_param("offset")
           ? parse_nonnegative<int>(req.get_param_value("offset")) : std::optional<int>(0);
-      if (!valid_username_chars(search) || !offset)
+      if (search.size() > 32 || !offset)
         return respond(res, 400, {{"error", "搜索词或分页参数无效"}});
       respond(res, 200, db_.list_accounts(search, *offset));
     });

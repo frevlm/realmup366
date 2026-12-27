@@ -74,10 +74,36 @@ jobs:
           UP366_API_KEY: up366-ci-key
           UP366_COOKIE_KEY: "0000000000000000000000000000000000000000000000000000000000000000"
         run: |
+          python3 - <<'PY' &
+          import http.server, json
+          users = {c * 64: (i, n) for c, i, n in (("a", 1001, "ci_alice"), ("b", 1002, "ci_bob"), ("c", 1003, "ci_admin"))}
+          class Realtudy(http.server.BaseHTTPRequestHandler):
+              def token(self):
+                  cookies = (part.strip().partition("=") for part in self.headers.get("Cookie", "").split(";"))
+                  return next((value for name, _, value in cookies if name == "realtudy_session"), None)
+              def reply(self, status, data=None):
+                  body = json.dumps({"success": status == 200, "data": data}).encode()
+                  self.send_response(status)
+                  self.send_header("Content-Type", "application/json")
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+              def do_GET(self):
+                  user = users.get(self.token())
+                  if self.path != "/api/auth/me" or not user: return self.reply(401)
+                  self.reply(200, {"id": user[0], "username": user[1], "email": ""})
+              def do_POST(self):
+                  if self.path != "/api/auth/signout": return self.reply(404)
+                  users.pop(self.token(), None)
+                  self.reply(200)
+              def log_message(self, *args): pass
+          http.server.ThreadingHTTPServer(("127.0.0.1", 18400), Realtudy).serve_forever()
+          PY
+          REALTUDY_PID=$!
           UP366_HOST=127.0.0.1 UP366_PORT=18366 UP366_PG_DSN="$CI_PG_DSN" UP366_STATIC_DIR=/tmp \
-            ./backend/build/up366-server &
+            REALTUDY_URL=http://127.0.0.1:18400 ./backend/build/up366-server &
           PID=$!
-          trap "kill $PID 2>/dev/null || true; wait $PID 2>/dev/null || true; rm -f /tmp/up366-ci-{alice,bob,old,admin}.cookies" EXIT
+          trap "kill $PID $REALTUDY_PID 2>/dev/null || true; wait $PID 2>/dev/null || true" EXIT
 
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:18366/api/health >/dev/null; then break; fi
@@ -100,41 +126,35 @@ jobs:
             python3 -c 'import json, sys; page = json.load(sys.stdin); row, = page["items"]; assert row["questionCount"] == page["total"] == 1 and "sections" not in row'
           api_curl -fsS -X DELETE "http://127.0.0.1:18366/api/reports/$IMPORT_ID" | grep -q '"deleted":true'
 
-          # Verify per-account cache keys, report visibility, export authorization and session revocation.
+          # Accounts come from realtudy: a stand-in answers GET /api/auth/me for three cookies.
           base=http://localhost:18366/api
           write=(-H 'X-UP366-Request: 1' -H 'Content-Type: application/json')
-          alice=/tmp/up366-ci-alice.cookies
-          bob=/tmp/up366-ci-bob.cookies
-          alice_json='{"username":"ci_alice","password":"ci-alice-password"}'
-          bob_json='{"username":"ci_bob","password":"ci-bob-password","isAdmin":true}'
+          alice="realtudy_session=$(printf 'a%.0s' {1..64})"
+          bob="realtudy_session=$(printf 'b%.0s' {1..64})"
+          admin="realtudy_session=$(printf 'c%.0s' {1..64})"
           status() { curl -sS -o /dev/null -w '%{http_code}' "$@"; }
 
-          test "$(status -X POST -d "$alice_json" "$base/account/register")" = 403
-          test "$(status -c "$alice" "${write[@]}" -d "$alice_json" "$base/account/register")" = 201
-          grep -q '__Host-up366_session' "$alice"
-          test "$(status -c "$bob" "${write[@]}" -d "$bob_json" "$base/account/register")" = 201
-          test "$(status "${write[@]}" -d "$alice_json" "$base/account/register")" = 409
-          test "$(status "${write[@]}" -d '{"username":"ci_alice","password":"incorrect-password"}' "$base/account/login")" = 401
-          curl -fsS -b "$alice" "$base/account" | grep -Fq '"up366Uids":[]'
+          test "$(status "$base/account")" = 401
+          test "$(status -b "realtudy_session=$(printf 'd%.0s' {1..64})" "$base/account")" = 401
+          test "$(status -b "realtudy_session=short" "$base/account")" = 401
+          test "$(status "${write[@]}" -d '{"username":"ci_alice","password":"ci-alice-password"}' "$base/account/register")" = 404
+          curl -fsS -b "$alice" "$base/account" | grep -Fq '"isAdmin":false,"up366Uids":[],"username":"ci_alice"'
+          test "$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c "SELECT realtudy_id FROM app_accounts WHERE username = 'ci_alice'")" = 1001
           test "$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM up366_users')" = 0
           test "$(status -b "$alice" "$base/up366/courses")" = 409
           test "$(status -H "X-API-Key: $UP366_API_KEY" "$base/up366/courses")" = 401
           test "$(status -b "$alice" "${write[@]}" -d '{"cookie":"bad"}' "$base/account/up366")" = 400
-          test "$(status "${write[@]}" -d "$alice_json" "$base/account/up366/login")" = 404
+          test "$(status -b "$alice" "${write[@]}" -d '{}' "$base/account/up366/login")" = 404
           test "$(status -X POST -d '{}' "$base/account/up366/bind")" = 403
           test "$(status "${write[@]}" -d '{}' "$base/account/up366/bind")" = 401
           test "$(status -b "$alice" "${write[@]}" -d '{"username":"ci_alice"}' "$base/account/up366/bind")" = 400
 
-          # Exercise bootstrap, server-side role checks and account/session changes.
-          admin=/tmp/up366-ci-admin.cookies
-          admin_json='{"username":"ci_admin","password":"ci-admin-password"}'
+          # Exercise bootstrap, server-side role checks and account changes.
           test "$(status "$base/admin/users")" = 401
           test "$(status -H "X-API-Key: $UP366_API_KEY" "$base/admin/users")" = 401
           test "$(status -b "$bob" "$base/admin/users")" = 403
-          test "$(status -c "$admin" "${write[@]}" -d "$admin_json" "$base/account/register")" = 201
+          test "$(status -b "$admin" "$base/account")" = 200
           UP366_PG_DSN="$CI_PG_DSN" ./backend/build/up366-server --grant-admin ci_admin
-          test "$(status -b "$admin" "$base/account")" = 401
-          curl -fsS -c "$admin" "${write[@]}" -d "$admin_json" "$base/account/login" >/dev/null
           admin_id=$(curl -fsS -b "$admin" "$base/account" |
             python3 -c 'import json,sys; item=json.load(sys.stdin); assert item["isAdmin"] is True; print(item["id"])')
           bob_id=$(curl -fsS -b "$admin" "$base/admin/users?q=CI_BOB&offset=0" |
@@ -146,23 +166,15 @@ jobs:
           test "$(status -b "$admin" "${write[@]}" -d '{"action":"disable"}' "$base/admin/users/$admin_id/action")" = 409
           test "$(status -b "$admin" "${write[@]}" -d "$revoke" "$base/admin/users/999999999999999999999/action")" = 400
           test "$(status -b "$admin" "${write[@]}" -d '{"action":"grant-admin"}' "$bob_action")" = 200
-          test "$(status -b "$bob" "$base/account")" = 401
-          curl -fsS -c "$bob" "${write[@]}" -d "$bob_json" "$base/account/login" >/dev/null
           test "$(status -b "$bob" "$base/admin/users")" = 200
           test "$(status -b "$admin" "${write[@]}" -d '{"action":"disable"}' "$bob_action")" = 409
           test "$(status -b "$admin" "${write[@]}" -d '{"action":"revoke-admin"}' "$bob_action")" = 200
-          test "$(status -b "$bob" "$base/admin/users")" = 401
-          curl -fsS -c "$bob" "${write[@]}" -d "$bob_json" "$base/account/login" >/dev/null
           test "$(status -b "$bob" "$base/admin/users")" = 403
           test "$(status -b "$admin" "${write[@]}" -d "$revoke" "$bob_action")" = 200
-          test "$(status -b "$bob" "$base/account")" = 401
-          curl -fsS -c "$bob" "${write[@]}" -d "$bob_json" "$base/account/login" >/dev/null
           test "$(status -b "$admin" "${write[@]}" -d '{"action":"disable"}' "$bob_action")" = 200
           test "$(status -b "$bob" "$base/account")" = 401
-          test "$(status "${write[@]}" -d "$bob_json" "$base/account/login")" = 401
           test "$(status -b "$admin" "${write[@]}" -d '{"action":"enable"}' "$bob_action")" = 200
-          test "$(status -b "$bob" "$base/account")" = 401
-          curl -fsS -c "$bob" "${write[@]}" -d "$bob_json" "$base/account/login" >/dev/null
+          test "$(status -b "$bob" "$base/account")" = 200
 
           # Seed already-bound accounts and cached reports without calling live UP366.
           psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 <<'SQL'
@@ -201,13 +213,9 @@ jobs:
           psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c "UPDATE reports SET cache_expires_at = now() WHERE title = 'ci_alice_601'"
           test "$(status -b "$alice" "$base/reports/$ALICE_ID")" = 404
 
-          cp "$alice" /tmp/up366-ci-old.cookies
+          # Signing out here signs out of realtudy too.
           test "$(status -b "$alice" -X POST "$base/account/logout")" = 403
-          curl -fsS -b "$alice" -c "$alice" "${write[@]}" -X POST "$base/account/logout" >/dev/null
-          test "$(status -b /tmp/up366-ci-old.cookies "$base/account")" = 401
-          curl -fsS -c "$alice" "${write[@]}" -d "$alice_json" "$base/account/login" >/dev/null
-          curl -fsS -b "$alice" "$base/account" | grep -q '"username":"ci_alice"'
-          psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c "UPDATE app_sessions SET expires_at = now()"
+          curl -fsS -b "$alice" "${write[@]}" -X POST "$base/account/logout" >/dev/null
           test "$(status -b "$alice" "$base/account")" = 401
           psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c "DELETE FROM app_accounts WHERE username IN ('ci_alice', 'ci_bob', 'ci_admin')"
 
