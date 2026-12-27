@@ -174,12 +174,14 @@ function AssignmentDetail({ id, onBack }) {
   const load = useCallback((signal) => api.getReport(id, signal), [id, attempt]);
   const result = useRequest(load);
   const report = result?.data;
-  const sections = report?.sections.map((section) => ({
-    ...section, questions: onlyWrong ? section.questions.filter((question) => question.isWrong) : section.questions,
-  })).filter((section) => section.questions.length) ?? [];
+  const sections = (Array.isArray(report?.sections) ? report.sections : []).map((section) => {
+    const questions = Array.isArray(section?.questions) ? section.questions : [];
+    return { ...section, questions: onlyWrong ? questions.filter((question) => question.isWrong) : questions };
+  }).filter((section) => section.questions.length);
 
   async function handleDownload(event) {
     event.preventDefault();
+    if (exporting) return;
     setDownloadError('');
     setExporting(true);
     try {
@@ -203,7 +205,8 @@ function AssignmentDetail({ id, onBack }) {
                 items={[{ id: false, name: `全部 ${report.questionCount}` }, { id: true, name: `错题 ${report.wrongCount}` }]} />
               <Menu label={exporting ? '正在导出…' : '导出'} busy={exporting}>
                 {Object.entries(FORMATS).map(([format, name]) => (
-                  <a className="ghost" key={format} href={api.reportExportUrl(id, format, onlyWrong)} onClick={handleDownload}>{name}</a>
+                  <a className="ghost" key={format} href={api.reportExportUrl(id, format, onlyWrong)}
+                    aria-disabled={exporting} onClick={handleDownload}>{name}</a>
                 ))}
               </Menu>
             </div>
@@ -223,7 +226,7 @@ function AssignmentDetail({ id, onBack }) {
                 <article className="question-item" key={question.id}>
                   <h3>
                     {[question.number, kind(question) !== kind(section.questions[position - 1]) && kind(question)].filter(Boolean).join(' · ')}
-                    {(question.isWrong || question.score !== question.fullScore) && (
+                    {(question.isWrong || (question.score != null && question.fullScore != null && question.score !== question.fullScore)) && (
                       <span className={question.isWrong ? 'q-badge' : undefined}>
                         {[question.isWrong && '错题', scoreLabel(question)].filter(Boolean).join(' ')}
                       </span>
@@ -231,7 +234,7 @@ function AssignmentDetail({ id, onBack }) {
                   </h3>
                   {question.stem && <p className="question-text">{question.stem}</p>}
                   <QuestionMedia media={question.media} />
-                  {question.options.length > 0 && (
+                  {Array.isArray(question.options) && question.options.length > 0 && (
                     <ul className="question-options">{question.options.map((option, optionIndex) => (
                       <li key={optionIndex}>
                         {typeof option === 'string' ? option : <>{option?.label && <b>{option.label}</b>}{option?.content}</>}

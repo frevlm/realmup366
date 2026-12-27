@@ -102,11 +102,27 @@ std::string unwrap_cdata(std::string s) {
   s = trim(s);
   // UP366 userAnswer XML occasionally wraps CDATA in stray single quotes: '<![CDATA[...]]>'
   if (s.size() >= 2 && s.front() == '\'' && s.back() == '\'') s = trim(s.substr(1, s.size() - 2));
-  if (s.rfind("<![CDATA[", 0) == 0) {
-    size_t end = s.rfind("]]>");
-    if (end != std::string::npos && end >= 9) return s.substr(9, end - 9);
+  if (s.find("<![CDATA[") == std::string::npos) return decode_entities(s);
+  std::string out;
+  out.reserve(s.size());
+  size_t pos = 0;
+  while (pos < s.size()) {
+    size_t start = s.find("<![CDATA[", pos);
+    if (start == std::string::npos) {
+      out += decode_entities(s.substr(pos));
+      break;
+    }
+    if (start > pos) out += decode_entities(s.substr(pos, start - pos));
+    size_t body = start + 9;
+    size_t end = s.find("]]>", body);
+    if (end == std::string::npos) {
+      out += s.substr(body);
+      break;
+    }
+    out += s.substr(body, end - body);
+    pos = end + 3;
   }
-  return decode_entities(s);
+  return out;
 }
 
 std::string get_attr(const std::string& open_tag, const std::string& name) {
@@ -198,6 +214,11 @@ std::vector<XmlNode> find_tags(const std::string& xml, const std::string& tag) {
           if (next_lt == std::string::npos) { j = n; break; }
           if (xml.compare(next_lt, 9, "<![CDATA[") == 0) {
             size_t ce = xml.find("]]>", next_lt + 9);
+            j = (ce == std::string::npos) ? n : ce + 3;
+            continue;
+          }
+          if (xml.compare(next_lt, 4, "<!--") == 0) {
+            size_t ce = xml.find("-->", next_lt + 4);
             j = (ce == std::string::npos) ? n : ce + 3;
             continue;
           }
@@ -425,17 +446,30 @@ std::string strip_html_text(const std::string& html) {
   std::string out; out.reserve(html.size());
   bool in_tag = false;
   for (size_t i = 0; i < html.size(); ++i) {
-    if (html[i] == '<') {
-      if (match_ci(html, i, "<br") || match_ci(html, i, "</p>") ||
-          match_ci(html, i, "</div>") || match_ci(html, i, "</li>")) {
-        out.push_back('\n');
-      }
-      in_tag = true;
-    } else if (html[i] == '>') {
-      in_tag = false;
-    } else if (!in_tag) {
-      out.push_back(html[i]);
+    if (in_tag) {
+      if (html[i] == '>') in_tag = false;
+      continue;
     }
+    if (html[i] == '<' && i + 1 < html.size()) {
+      if (html.compare(i, 4, "<!--") == 0) {
+        size_t ce = html.find("-->", i + 4);
+        if (ce == std::string::npos) break;
+        i = ce + 2;
+        continue;
+      }
+      char next = html[i + 1];
+      bool is_tag = std::isalpha(uc(next)) || next == '!' || next == '?' ||
+                    (next == '/' && i + 2 < html.size() && std::isalpha(uc(html[i + 2])));
+      if (is_tag) {
+        if (match_ci(html, i, "<br") || match_ci(html, i, "</p>") ||
+            match_ci(html, i, "</div>") || match_ci(html, i, "</li>")) {
+          out.push_back('\n');
+        }
+        in_tag = true;
+        continue;
+      }
+    }
+    out.push_back(html[i]);
   }
   out = decode_entities(out);
   std::string norm; norm.reserve(out.size());

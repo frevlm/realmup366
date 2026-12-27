@@ -1,6 +1,6 @@
 # UP366 作业中心（C++20 + `frevlm/libpg` + React）
 
-开源仓库 `frevlm/realmup366` 提供天学网（UP366）作业浏览、按需拉取与多格式导出。线上实例 `up366.revlm.com` 经 Cloudflare Proxy 提供服务，应用自身负责用户认证。
+开源仓库 `frevlm/realmup366` 提供天学网（UP366）作业浏览、按需拉取与多格式导出。线上实例 `up366.revlm.com` 接入 AxisNow Multi-Edge（Cloudflare ⇄ AxisNow Edge）动态加速与回源调度，回源 Host/SNI 重写至 `up366-origin.revlm.com`，应用自身负责用户认证。
 
 - **访问地址**：`https://up366.revlm.com/`
 - **后端**：C++20（`frevlm/libpg` v0.4.0 + `cpp-httplib` + `nlohmann/json` + PostgreSQL 18），`systemd` 守护进程 `up366-service`
@@ -31,13 +31,14 @@ frontend/
 deploy/
   up366-service.service
   nginx-up366.revlm.com.conf
+  nginx-edge-secret.conf.example
 .github/workflows/
   release.yml       # 代码生成、构建、冒烟测试、打包与二进制发布
 ```
 
 ## 登录与绑定
 
-本站账号可独立注册和登录。需要拉取天学网作业时，从作业中心选择「绑定天学网账号」，用天学网学生账号、密码和官方滑块验证绑定，也可以使用已有的请求 Cookie。一个本站账号可以绑定多个天学网账号，每个天学网 UID 同一时间只归属一个本站账号，会话过期后可单独更新。
+本站账号可独立注册和登录。需要拉取天学网作业时，从作业中心选择「绑定天学网账号」，使用天学网学生账号和密码（通过 Windows 客户端协议登录）绑定，也可以使用已有的请求 Cookie。一个本站账号可以绑定多个天学网账号，每个天学网 UID 同一时间只归属一个本站账号，会话过期后可单独更新。
 
 此次升级会从已有绑定补录天学网 UID，保留已有绑定和本站登录会话。从仅支持单一绑定的旧版本升级时，迁移会撤销当时已绑定账号的旧会话，相关用户需要重新登录本站。曾在预览中仅使用天学网登录的用户，需要注册本站账号后重新绑定。
 
@@ -55,7 +56,7 @@ sudo systemd-run --wait --pipe --collect --uid=ubuntu \
 
 ## API 概览
 - `POST /api/account/register, POST /api/account/login` — 用 username 和 password 注册或登录
-- `POST /api/account/up366/bind` — 登录本站后，用天学网账号、密码和滑块验证 token 添加绑定。有 `up366Uid` 查询参数时只更新对应绑定。
+- `POST /api/account/up366/bind` — 登录本站后，用天学网账号和密码添加绑定（Windows 客户端协议）。有 `up366Uid` 查询参数时只更新对应绑定。
 - `GET  /api/account` — 返回当前账号的 `id`、`username`、`isAdmin` 和 `up366Uids`
 - `POST /api/account/up366` — 登录本站后，用天学网 Cookie 添加绑定或按 `up366Uid` 更新会话
 - `POST /api/account/logout` — 注销本站会话
@@ -86,7 +87,7 @@ GitHub Secrets：`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`，以及可选
 ## 按需拉取作业
 
 1. 在本站注册并登录。用户名采用 3–32 位字母、数字或下划线，密码采用 12–128 字节。
-2. 在绑定表单输入天学网学生账号或手机号和密码，完成滑块验证。绑定表单也可以接收 [天学网学生端](https://student.up366.cn/) `currentuser` 请求的 Cookie。
+2. 在绑定表单输入天学网学生账号或手机号和密码直接绑定。绑定表单也可以接收 [天学网学生端](https://student.up366.cn/) `currentuser` 请求的 Cookie。
 3. 绑定多个学生账号后，在作业中心选择要查看的账号。会话过期时，更新对应账号的天学网会话。
 
 首页显示所选学生账号的课程和已完成作业，每页 20 份。点击「查看作业」才会读取试卷详情，可查看错题并导出当前作业。缓存按本站账号和天学网 UID 隔离，有效期为 7 天。
@@ -99,4 +100,6 @@ GitHub Secrets：`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`，以及可选
 
 服务端需要 PostgreSQL、libcurl、libsodium 和 OpenSSL。Ubuntu 24.04 的运行包为 `libcurl4t64`、`libsodium23` 和 `libssl3t64`。部署时继续从 `/opt/up366/env` 读取 `UP366_PG_DSN` 和 `UP366_API_KEY`。GitHub Actions 首次部署会生成 `/opt/up366/account.env`，并以 `0600` 权限保存 32 字节加密密钥。手动部署时使用 `openssl rand -hex 32` 生成 `UP366_COOKIE_KEY` 并保存到该文件。升级和恢复数据库时使用同一把密钥。
 
-部署新版本后，先验证本站的注册、登录、绑定和报告隔离，再移除 `up366.revlm.com` 对应的 Cloudflare Access 应用。Cloudflare DNS 代理和 HTTPS 继续提供服务。按需拉取使用各用户绑定的会话。
+线上接入 AxisNow Multi-Edge（Cloudflare ⇄ AxisNow Edge）时，Edge 回源 Host/SNI 重写至 `up366-origin.revlm.com`，`nginx-up366.revlm.com.conf` 的 `server_name` 已同时包含 `up366.revlm.com` 和 `up366-origin.revlm.com`。为保持自动部署时 `nginx -t` 独立可通过，默认配置仍使用 `$http_cf_connecting_ip` 传递客户端 IP；如需在 Edge 回源时校验 `X-Edge-Secret` 并采信 `X-Axis-Client-IP`，可参考 [`deploy/nginx-edge-secret.conf.example`](./deploy/nginx-edge-secret.conf.example) 在服务器上以 `0640` 权限安装 `/etc/nginx/snippets/up366-edge-secret.conf` 并按说明启用。
+
+部署新版本后，先验证本站的注册、登录、绑定和报告隔离，再移除 `up366.revlm.com` 对应的 Cloudflare Access 应用。Cloudflare ⇄ AxisNow Edge 和 HTTPS 继续提供服务。按需拉取使用各用户绑定的会话。

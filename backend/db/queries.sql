@@ -37,6 +37,7 @@ ON CONFLICT (source_key) DO UPDATE SET
     full_score = EXCLUDED.full_score,
     cache_expires_at = EXCLUDED.cache_expires_at,
     updated_at = now()
+WHERE reports.account_id IS NOT DISTINCT FROM EXCLUDED.account_id
 RETURNING id;
 
 -- name: update_report_meta :exec

@@ -23,8 +23,8 @@ export function Menu({ label, name, busy, children }) {
 
   useEffect(() => {
     function close(event) {
-      if (!menu.current.open) return;
-      if (event.key === 'Escape') menu.current.firstChild.focus();
+      if (!menu.current?.open) return;
+      if (event.key === 'Escape') menu.current.firstChild?.focus();
       else if (event.type === 'keydown' || menu.current.contains(event.target)) return;
       menu.current.open = false;
     }
@@ -39,7 +39,7 @@ export function Menu({ label, name, busy, children }) {
   return (
     <details className="menu" ref={menu}>
       <summary className="ghost" aria-label={name} aria-busy={busy}>{label}<Icon name="down" /></summary>
-      <div className="menu-list" onClick={() => { menu.current.open = false; }}>{children}</div>
+      <div className="menu-list" onClick={() => { if (menu.current) menu.current.open = false; }}>{children}</div>
     </details>
   );
 }

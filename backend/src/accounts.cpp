@@ -129,6 +129,18 @@ std::string binding_owner(int64_t account_id, int64_t uid) {
   return std::to_string(account_id) + ":" + std::to_string(uid);
 }
 
+std::string client_ip(const httplib::Request& request) {
+  std::string_view ip = request.get_header_value("X-Real-IP");
+  const auto start = ip.find_first_not_of(" \t");
+  if (start == std::string_view::npos) return {};
+  ip.remove_prefix(start);
+  const auto end = ip.find_last_not_of(" \t");
+  if (end != std::string_view::npos) ip = ip.substr(0, end + 1);
+  if (ip.empty() || ip.size() > 64) return {};
+  if (ip.find_first_not_of("0123456789abcdefABCDEF.:") != std::string_view::npos) return {};
+  return std::string(ip);
+}
+
 template <class F>
 void handle(httplib::Response& response, F&& fn) {
   response.set_header("Cache-Control", "no-store");
@@ -160,14 +172,27 @@ std::optional<Account> Accounts::authenticate(const httplib::Request& request) {
   return hash.empty() ? std::nullopt : db_.session_account(hash);
 }
 
-bool Accounts::allow_attempt(const std::string& key) {
+bool Accounts::allow_attempt(const std::string& key, int limit) {
   std::lock_guard lock(attempts_mutex_);
   const auto now = std::chrono::steady_clock::now();
   std::erase_if(attempts_, [now](const auto& entry) { return entry.second.until <= now; });
-  if (attempts_.size() >= 4096 && !attempts_.contains(key)) return false;
-  auto& attempts = attempts_.try_emplace(key, Attempts{now + std::chrono::minutes(5)}).first->second;
-  if (attempts.count >= 10) return false;
-  ++attempts.count;
+  auto existing = attempts_.find(key);
+  if (existing == attempts_.end()) {
+    if (attempts_.size() >= 4096) {
+      auto victim = std::min_element(
+          attempts_.begin(), attempts_.end(),
+          [](const auto& a, const auto& b) {
+            return a.second.until != b.second.until
+                ? a.second.until < b.second.until
+                : a.second.count < b.second.count;
+          });
+      if (victim != attempts_.end()) attempts_.erase(victim);
+    }
+    attempts_.emplace(key, Attempts{now + std::chrono::minutes(5), 1});
+    return true;
+  }
+  if (existing->second.count >= limit) return false;
+  ++existing->second.count;
   return true;
 }
 
@@ -185,10 +210,16 @@ void Accounts::credentials(const httplib::Request& request, httplib::Response& r
     return respond(response, 400, {{"error", "用户名需为 3–32 位字母、数字或下划线，密码需为 12–128 字节"}});
 
   // Restrict concurrent Argon2 operations to fit the service's memory budget.
-  std::unique_lock lock(password_mutex_, std::try_to_lock);
-  if (!lock.owns_lock())
+  if (!password_slots_.try_acquire())
     return respond(response, 429, {{"error", "登录服务繁忙，请稍后重试"}});
-  if (!allow_attempt(username))
+  struct Slot {
+    std::counting_semaphore<2>& semaphore;
+    ~Slot() { semaphore.release(); }
+  } slot{password_slots_};
+  const auto ip = client_ip(request);
+  if (!ip.empty() && !allow_attempt("ip:" + ip, 30))
+    return respond(response, 429, {{"error", "尝试次数过多，请稍后重试"}});
+  if (!allow_attempt(username, 10))
     return respond(response, 429, {{"error", "尝试次数过多，请稍后重试"}});
 
   auto token = new_token();
@@ -320,7 +351,7 @@ void Accounts::mount(httplib::Server& server) {
   server.Get("/api/account", [this](const auto& req, auto& res) {
     handle(res, [&] {
       const auto account = authenticate(req);
-      if (!account) return respond(res, 401, {{"error", "请先登录"}});
+      if (!account) return respond(res, 401, {{"error", "请先登录"}, {"code", "session_required"}});
       respond(res, 200, profile(*account));
     });
   });

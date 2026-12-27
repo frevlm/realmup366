@@ -81,11 +81,57 @@ void test_report() {
   require(writing.at("type") == "读后续写" && writing.at("options").at(0).at("content") == "First sentence.", "writing prompt");
 }
 
+void test_parser_edge_cases() {
+  // 1. strip_html_text preserves math comparisons while stripping real HTML tags and comments.
+  require(up366::collector::strip_html_text("If x < y and y > 0 then ok") == "If x < y and y > 0 then ok",
+          "math inequalities should be preserved");
+  require(up366::collector::strip_html_text("<p>If x < y and y > 0<!-- <span class=\"x\"> --></p><br/>next") ==
+              "If x < y and y > 0\n\nnext",
+          "HTML tags and comments should be stripped while preserving math comparisons");
+
+  // 2. find_tags skips XML comments inside depth tracking.
+  // 3. unwrap_cdata handles multiple/adjacent CDATA blocks and decodes entities only outside CDATA.
+  const char* paper = R"xml(<elements>
+    <element id="q1" type="3">
+      <!-- <element> stray commented open tag -->
+      <question_no2>1</question_no2><question_type>1</question_type>
+      <question_text><![CDATA[First]]> &amp; <![CDATA[Second]]><![CDATA[ &lt;raw&gt; ]]></question_text>
+      <options>
+        <option id="A"><![CDATA[Alpha]]> middle <![CDATA[Beta]]></option>
+      </options>
+    </element>
+    <element id="q2" type="3">
+      <question_no2>2</question_no2><question_type>1</question_type>
+      <question_text>If x &lt; y and y &gt; 0 then ok</question_text>
+    </element>
+  </elements>)xml";
+  const char* answers = R"xml(<elements>
+    <element id="q1"><answers><![CDATA[A]]> &amp; <![CDATA[B]]></answers></element>
+  </elements>)xml";
+  json report = {{"data", {
+      {"studyTaskName", "Edge cases"},
+      {"paperInfo", {{"paperData", paper}, {"answerData", answers}}},
+  }}};
+  auto payload = up366::collector::parse_report_v2(report, "edge-1");
+  require(payload.has_value(), "edge-case report should parse");
+  const auto& questions = payload->at("sections").at(0).at("questions");
+  require(questions.size() == 2, "commented <element> should not break nesting depth");
+  require(questions.at(0).at("stem") == "First & Second <raw>",
+          "adjacent/mixed CDATA blocks should concatenate cleanly");
+  require(questions.at(0).at("options").at(0).at("content") == "Alpha middle Beta",
+          "multiple CDATA blocks in option text should unwrap cleanly");
+  require(questions.at(0).at("answer") == "A & B",
+          "entities between CDATA blocks should be decoded");
+  require(questions.at(1).at("stem") == "If x < y and y > 0 then ok",
+          "math inequalities in XML question text should survive parsing");
+}
+
 } // namespace
 
 int main() {
   try {
     test_report();
+    test_parser_edge_cases();
     require(!up366::collector::parse_report_v2(json{{"data", {{"paperInfo", json::object()}}}}, "vocab-pk"),
             "a report without a structured paper should be skipped");
     require(up366::collector::extract_transcript_from_attachment(

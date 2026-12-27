@@ -90,7 +90,8 @@ std::string render_rich_html(const std::string& s) {
   for (size_t i = 0; i < s.size(); ) {
     const bool image = s.compare(i, 2, "![") == 0;
     if (image || s.compare(i, 5, "🔊[") == 0) {
-      const size_t mid = s.find("](", i), end = s.find(')', mid);
+      const size_t mid = s.find("](", i);
+      const size_t end = mid == std::string::npos ? std::string::npos : s.find(')', mid + 2);
       const std::string url = end == std::string::npos ? "" : trim(s.substr(mid + 2, end - mid - 2));
       if (is_safe_url(url)) {
         const size_t text = i + (image ? 2 : 5);
@@ -100,8 +101,15 @@ std::string render_rich_html(const std::string& s) {
         continue;
       }
     }
-    if (s[i] == '\n') o += "<br>";
-    else o += esc_html(s.substr(i, 1));
+    switch (s[i]) {
+      case '\n': o += "<br>"; break;
+      case '&': o += "&amp;"; break;
+      case '<': o += "&lt;"; break;
+      case '>': o += "&gt;"; break;
+      case '"': o += "&quot;"; break;
+      case '\'': o += "&#39;"; break;
+      default: o.push_back(s[i]); break;
+    }
     ++i;
   }
   return o;
@@ -251,7 +259,9 @@ article { padding: 4px 0 12px; border-bottom: 1px dashed #cbd5e1; break-inside: 
      [](const std::string&) { return std::string(); },
      [](const std::string&) { return std::string(); },
      [](const json& q, const std::string& t) {
-       const auto field = [](const std::string& text) { return replace_all(render_rich_html(text), "\t", " ") + "\t"; };
+       const auto field = [](const std::string& text) {
+         return replace_all(replace_all(render_rich_html(text), "\r", ""), "\t", " ") + "\t";
+       };
        return field(question_text(q)) + field(answer_text(q)) + "up366 " + jstr(q, "kind") + " " + sanitize_filename(t) +
               (q.value("isWrong", false) ? " wrong\n" : "\n");
      }},

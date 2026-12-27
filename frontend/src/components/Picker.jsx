@@ -16,6 +16,7 @@ export function Picker({ label, items, value, onChange, disabled }) {
     let last = 0;
 
     function step(now, jump) {
+      if (!box.current || !drop.current) return;
       const item = box.current.querySelector('[aria-pressed="true"]');
       drop.current.hidden = !item;
       if (!item) return;
@@ -43,13 +44,14 @@ export function Picker({ label, items, value, onChange, disabled }) {
     }
 
     move.current = (jump) => {
-      if (!box.current.offsetWidth) return;
+      if (!box.current || !drop.current || !box.current.offsetWidth) return;
       cancelAnimationFrame(frame);
       last = performance.now();
       step(last, jump || still.matches);
-      if (!drop.current.hidden) flowTo(drop.current);
+      if (drop.current && !drop.current.hidden) flowTo(drop.current);
     };
-    const resize = new ResizeObserver(() => move.current(true));
+    if (!box.current) return;
+    const resize = new ResizeObserver(() => move.current?.(true));
     resize.observe(box.current);
     return () => {
       resize.disconnect();
@@ -57,7 +59,7 @@ export function Picker({ label, items, value, onChange, disabled }) {
     };
   }, []);
 
-  useEffect(() => move.current(false), [value]);
+  useEffect(() => move.current?.(false), [value, items]);
 
   return (
     <div className="picker" ref={box} role="group" aria-label={label}>

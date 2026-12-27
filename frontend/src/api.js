@@ -38,7 +38,15 @@ async function download(url) {
     throw new Error(data?.error || 'HTTP ' + res.status);
   }
   const disposition = res.headers.get('Content-Disposition') || '';
-  const filename = decodeURIComponent(/filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1] || 'up366');
+  const rawFilename = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
+  let filename = 'up366';
+  if (rawFilename) {
+    try {
+      filename = decodeURIComponent(rawFilename);
+    } catch {
+      filename = 'up366';
+    }
+  }
   const objectUrl = URL.createObjectURL(await res.blob());
   const link = document.createElement('a');
   link.href = objectUrl;
@@ -46,7 +54,7 @@ async function download(url) {
   document.body.append(link);
   link.click();
   link.remove();
-  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
 }
 
 const post = (path, body) => request(path, { method: 'POST', body: JSON.stringify(body) });

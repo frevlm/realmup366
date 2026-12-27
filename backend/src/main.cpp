@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <array>
 #include <cctype>
 #include <chrono>
 #include <csignal>
@@ -14,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_set>
 
 #include "accounts.hpp"
 #include "db.hpp"
@@ -27,9 +27,9 @@ using json = nlohmann::json;
 
 namespace {
 
-httplib::Server* g_svr = nullptr;
+volatile std::sig_atomic_t g_stop_requested = 0;
 std::chrono::steady_clock::time_point g_t0;
-void on_sig(int) { if (g_svr) g_svr->stop(); }
+void on_sig(int) { g_stop_requested = 1; }
 
 std::string env_s(const char* k, const std::string& d = "") {
   const char* v = std::getenv(k);
@@ -122,9 +122,11 @@ void run_guarded(httplib::Response& r, F&& fn) {
   } catch (const std::invalid_argument& e) {
     send_err(r, e, 400);
   } catch (const pg::error& e) {
-    send_err(r, e, 500);
+    std::cerr << "[up366-server] database error: " << e.what() << '\n';
+    send_j(r, 500, {{"error", "服务暂时不可用，请稍后重试"}});
   } catch (const std::exception& e) {
-    send_err(r, e, 500);
+    std::cerr << "[up366-server] unexpected error: " << e.what() << '\n';
+    send_j(r, 500, {{"error", "服务暂时不可用，请稍后重试"}});
   }
 }
 
@@ -176,7 +178,8 @@ int main(int argc, char** argv) {
     std::cerr << "UP366_COOKIE_KEY must be 64 hexadecimal characters\n";
     return 1;
   }
-  std::array<std::mutex, 32> assignment_import;
+  std::mutex assignment_import_mutex;
+  std::unordered_set<std::string> assignment_imports_in_flight;
   if (dsn.empty()) { std::cerr << "UP366_PG_DSN is required\n"; return 1; }
 
   up366::Database db(dsn);
@@ -198,7 +201,6 @@ int main(int argc, char** argv) {
   });
   g_t0 = std::chrono::steady_clock::now();
   httplib::Server svr;
-  g_svr = &svr;
   svr.set_payload_max_length(4 * 1024 * 1024);
   std::signal(SIGINT, on_sig);
   std::signal(SIGTERM, on_sig);
@@ -234,7 +236,7 @@ int main(int argc, char** argv) {
   svr.Get("/api/up366/courses", [&](const httplib::Request& req, httplib::Response& r) {
     run_guarded(r, [&] {
       const auto account = accounts.authenticate(req);
-      if (!account) return send_j(r, 401, {{"error", "请先登录"}});
+      if (!account) return send_j(r, 401, {{"error", "请先登录"}, {"code", "session_required"}});
       const auto uid = accounts.binding_uid(*account, req);
       send_j(r, 200, up366::collector::list_courses(accounts.upstream_session(*account, uid)));
     });
@@ -243,7 +245,7 @@ int main(int argc, char** argv) {
   svr.Get("/api/up366/assignments", [&](const httplib::Request& req, httplib::Response& r) {
     run_guarded(r, [&] {
       const auto account = accounts.authenticate(req);
-      if (!account) return send_j(r, 401, {{"error", "请先登录"}});
+      if (!account) return send_j(r, 401, {{"error", "请先登录"}, {"code", "session_required"}});
       const auto course = parse_i64(req.get_param_value("courseId"));
       const auto limit = parse_int(req.has_param("limit") ? req.get_param_value("limit") : "20");
       const auto offset = parse_int(req.has_param("offset") ? req.get_param_value("offset") : "0");
@@ -258,7 +260,7 @@ int main(int argc, char** argv) {
     if (!up366::account_write_allowed(req)) return send_j(r, 403, {{"error", "请求来源无效"}});
     run_guarded(r, [&] {
       const auto account = accounts.authenticate(req);
-      if (!account) return send_j(r, 401, {{"error", "请先登录"}});
+      if (!account) return send_j(r, 401, {{"error", "请先登录"}, {"code", "session_required"}});
       const auto uid = accounts.binding_uid(*account, req);
       const auto course = parse_i64(req.get_param_value("courseId"));
       const auto task = req.get_param_value("studyTaskId");
@@ -267,8 +269,20 @@ int main(int argc, char** argv) {
       const auto cache_key = "up366-cache:binding:" + std::to_string(account->id) + ":" +
                              std::to_string(uid) + ":" + std::to_string(*course) + ":" + task;
       if (const auto id = db.cached_report_id(account->id, cache_key)) return send_j(r, 200, {{"id", *id}});
-      const std::unique_lock lock(assignment_import[account->id % assignment_import.size()], std::try_to_lock);
-      if (!lock.owns_lock()) return send_j(r, 409, {{"error", "有作业正在拉取，请稍后重试"}});
+      {
+        std::lock_guard lock(assignment_import_mutex);
+        if (!assignment_imports_in_flight.insert(cache_key).second)
+          return send_j(r, 409, {{"error", "有作业正在拉取，请稍后重试"}});
+      }
+      struct InFlightGuard {
+        std::mutex& mutex;
+        std::unordered_set<std::string>& set;
+        const std::string& key;
+        ~InFlightGuard() {
+          std::lock_guard lock(mutex);
+          set.erase(key);
+        }
+      } in_flight_guard{assignment_import_mutex, assignment_imports_in_flight, cache_key};
       if (const auto id = db.cached_report_id(account->id, cache_key)) return send_j(r, 200, {{"id", *id}});
       auto report = up366::collector::fetch_assignment(accounts.upstream_session(*account, uid), *course, task);
       send_j(r, 200, {{"id", db.upsert_report(report, account->id, cache_key)}});
@@ -306,7 +320,7 @@ int main(int argc, char** argv) {
   svr.Get(R"(/api/reports/(\d+))", [&](const httplib::Request& req, httplib::Response& r) {
     run_guarded(r, [&] {
       const auto account = accounts.authenticate(req);
-      if (!account && !ok_auth(req, key)) return send_j(r, 401, {{"error", "请先登录"}});
+      if (!account && !ok_auth(req, key)) return send_j(r, 401, {{"error", "请先登录"}, {"code", "session_required"}});
       auto id = parse_i64(req.matches[1].str());
       if (!id) return send_j(r, 400, {{"error", "Invalid report id"}});
       auto rep = db.get_report(*id, account ? account->id : 0);
@@ -342,7 +356,7 @@ int main(int argc, char** argv) {
   svr.Get(R"(/api/reports/(\d+)/export)", [&](const httplib::Request& req, httplib::Response& r) {
     run_guarded(r, [&] {
       const auto account = accounts.authenticate(req);
-      if (!account && !ok_auth(req, key)) return send_j(r, 401, {{"error", "请先登录"}});
+      if (!account && !ok_auth(req, key)) return send_j(r, 401, {{"error", "请先登录"}, {"code", "session_required"}});
       auto id = parse_i64(req.matches[1].str());
       if (!id) return send_j(r, 400, {{"error", "Invalid report id"}});
       auto rep = db.get_report(*id, account ? account->id : 0);
@@ -370,8 +384,22 @@ int main(int argc, char** argv) {
     r.set_content(os.str(), mime_of(target->extension().string()));
   });
 
+  std::jthread signal_watcher([&svr](std::stop_token stop) {
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    std::unique_lock lock(mutex);
+    while (!stop.stop_requested()) {
+      if (g_stop_requested) {
+        svr.stop();
+        break;
+      }
+      wake.wait_for(lock, stop, std::chrono::milliseconds(100), [] { return false; });
+    }
+  });
   std::cout << "[up366-server] C++20 + frevlm/libpg on http://" << host << ":" << port << std::endl;
   svr.listen(host, port);
+  signal_watcher.request_stop();
+  signal_watcher.join();
   db.flush();
   return 0;
 }
