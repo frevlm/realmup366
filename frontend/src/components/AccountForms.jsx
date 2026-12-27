@@ -1,57 +1,28 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { api } from '../api.js';
-import { up366Captcha } from '../up366Captcha.js';
 import { flowTo } from '../water.js';
 
 export function Up366Form({ onSuccess, onAlternative, onCancel, uid }) {
-  const [challenging, setChallenging] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const captchaFrame = useRef(null);
-  const credentials = useRef(null);
 
-  useEffect(() => {
-    async function onCaptcha(event) {
-      if (event.source !== captchaFrame.current?.contentWindow || event.origin !== 'null' || !credentials.current) return;
-      const { type, token } = event.data ?? {};
-      if (type === 'up366-captcha-error') {
-        cancelChallenge();
-        setError('无法加载天学网滑块验证，请重试');
-        return;
-      }
-      if (type !== 'up366-captcha-solved' || typeof token !== 'string' || !token || token.length > 4096) return;
-
-      const request = { ...credentials.current, captchaToken: token };
-      cancelChallenge();
-      setPending(true);
-      try {
-        const profile = await api.bindNativeUp366(request, uid);
-        onSuccess(profile);
-      } catch (failure) {
-        setError(failure.message);
-      } finally {
-        setPending(false);
-      }
-    }
-
-    window.addEventListener('message', onCaptcha);
-    return () => window.removeEventListener('message', onCaptcha);
-  }, [onSuccess, uid]);
-
-  function cancelChallenge() {
-    credentials.current = null;
-    setChallenging(false);
-  }
-
-  function submit(event) {
+  async function submit(event) {
     event.preventDefault();
-    if (challenging || pending) return;
+    if (pending) return;
     const form = event.currentTarget;
     const values = new FormData(form);
-    credentials.current = { username: values.get('username').trim(), password: values.get('password') };
+    const credentials = { username: values.get('username').trim(), password: values.get('password') };
     form.elements.password.value = '';
+    setPending(true);
     setError('');
-    setChallenging(true);
+    try {
+      const profile = await api.bindNativeUp366(credentials, uid);
+      onSuccess(profile);
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setPending(false);
+    }
   }
 
   return (
@@ -60,25 +31,19 @@ export function Up366Form({ onSuccess, onAlternative, onCancel, uid }) {
       <form className="account-form" onSubmit={submit}>
         <label htmlFor="up366-username">天学网账号或手机号</label>
         <input id="up366-username" name="username" className="field-input" autoComplete="username"
-          autoCapitalize="none" spellCheck={false} required maxLength={30} disabled={challenging || pending} />
+          autoCapitalize="none" spellCheck={false} required maxLength={120} disabled={pending} />
         <label htmlFor="up366-password">天学网密码</label>
         <input id="up366-password" name="password" className="field-input" type="password"
-          autoComplete="current-password" required maxLength={15} disabled={challenging || pending} />
-        {challenging && <iframe ref={captchaFrame} className="account-captcha" title="天学网滑块验证"
-          srcDoc={up366Captcha} sandbox="allow-scripts" />}
+          autoComplete="current-password" required maxLength={60} disabled={pending} />
         {error && <div className="assignment-error" role="alert">{error}</div>}
         <div className="button-row">
-          {challenging ? <button className="ghost" type="button" onClick={cancelChallenge}>取消验证</button> : (
-            <>
-              <button className="lg-liquid btn-liquid" ref={flowTo} type="submit" disabled={pending} aria-busy={pending}>
-                {pending ? '正在验证天学网账号…' : uid ? '验证并更新' : '验证并绑定'}
-              </button>
-              <button className="ghost" type="button" disabled={pending} onClick={onAlternative}>
-                使用 Cookie
-              </button>
-              {onCancel && <button className="ghost" type="button" disabled={pending} onClick={onCancel}>取消</button>}
-            </>
-          )}
+          <button className="lg-liquid btn-liquid" ref={flowTo} type="submit" disabled={pending} aria-busy={pending}>
+            {pending ? '正在登录天学网账号…' : uid ? '登录并更新' : '登录并绑定'}
+          </button>
+          <button className="ghost" type="button" disabled={pending} onClick={onAlternative}>
+            使用 Cookie
+          </button>
+          {onCancel && <button className="ghost" type="button" disabled={pending} onClick={onCancel}>取消</button>}
         </div>
       </form>
     </section>

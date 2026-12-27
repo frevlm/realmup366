@@ -63,7 +63,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DFETCHCONTENT_SOURCE_DIR_LIBPG=/tmp/libpg \
             -DUP366_GENERATED_DIR="$(pwd)/backend/src/generated"
-          cmake --build backend/build --target up366-server up366-parser-test -j "$(nproc)"
+          cmake --build backend/build --target up366-server up366-parser-test up366-request-test -j "$(nproc)"
           ctest --test-dir backend/build --output-on-failure
           strip backend/build/up366-server
           ls -lh backend/build/up366-server
@@ -123,7 +123,7 @@ jobs:
           test "$(status "${write[@]}" -d "$alice_json" "$base/account/up366/login")" = 404
           test "$(status -X POST -d '{}' "$base/account/up366/bind")" = 403
           test "$(status "${write[@]}" -d '{}' "$base/account/up366/bind")" = 401
-          test "$(status -b "$alice" "${write[@]}" -d "$alice_json" "$base/account/up366/bind")" = 400
+          test "$(status -b "$alice" "${write[@]}" -d '{"username":"ci_alice"}' "$base/account/up366/bind")" = 400
 
           # Exercise bootstrap, server-side role checks and account/session changes.
           admin=/tmp/up366-ci-admin.cookies

@@ -135,7 +135,6 @@ code { font-size: var(--size-small); }
 .account-form .field-input, .account-form .assignment-error { margin-bottom: var(--space-6); }
 .account-form .button-row { margin-top: var(--space-2); justify-content: center; }
 .account-card .btn-liquid { width: 100%; height: 48px; font-size: var(--size-body); }
-.account-captcha { width: 100%; height: 230px; border: 0; border-radius: var(--radius-control); background: #fff; color-scheme: light; }
 .binding-steps { margin-bottom: var(--space-8); padding-left: var(--space-4); display: grid; gap: var(--space-3); font-size: var(--size-label); line-height: 24px; color: var(--text-2); overflow-wrap: anywhere; }
 
 /* 导入弹窗 */
