@@ -1,4 +1,3 @@
-#include <cassert>
 #include <cctype>
 #include <chrono>
 #include <cstdint>
@@ -7,6 +6,7 @@
 #include <iostream>
 #include <map>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -38,6 +38,10 @@ using up366::collector::UpstreamError;
 
 namespace {
 
+void require(bool condition, const std::string& message) {
+  if (!condition) throw std::runtime_error(message);
+}
+
 std::string lower(std::string s) {
   for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   return s;
@@ -62,7 +66,8 @@ bool is_hex(const std::string& s, size_t len, bool upper_only, bool lower_only) 
 std::string md5_hex(const std::string& value) {
   unsigned char digest[EVP_MAX_MD_SIZE];
   unsigned int size = 0;
-  assert(EVP_Digest(value.data(), value.size(), digest, &size, EVP_md5(), nullptr) == 1);
+  require(EVP_Digest(value.data(), value.size(), digest, &size, EVP_md5(), nullptr) == 1,
+          "EVP_Digest MD5 failed");
   constexpr auto hex = "0123456789abcdef";
   std::string out;
   out.reserve(size * 2);
@@ -90,20 +95,20 @@ class LoopbackServer {
   explicit LoopbackServer(std::vector<MockReply> replies) : replies_(std::move(replies)) {
 #ifdef _WIN32
     WSADATA wsa{};
-    assert(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+    require(WSAStartup(MAKEWORD(2, 2), &wsa) == 0, "WSAStartup failed");
 #endif
     listen_fd_ = socket(AF_INET, SOCK_STREAM, 0);
-    assert(listen_fd_ != kInvalidSocket);
+    require(listen_fd_ != kInvalidSocket, "socket failed");
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = 0;
-    assert(bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
-    assert(listen(listen_fd_, 8) == 0);
+    require(bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0, "bind failed");
+    require(listen(listen_fd_, 8) == 0, "listen failed");
 
     socklen_t len = sizeof(addr);
-    assert(getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&addr), &len) == 0);
+    require(getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&addr), &len) == 0, "getsockname failed");
     port_ = ntohs(addr.sin_port);
 
     thread_ = std::thread([this] { serve(); });
@@ -166,7 +171,10 @@ class LoopbackServer {
       SocketHandle fd = accept(listen_fd_, nullptr, nullptr);
       if (fd == kInvalidSocket) break;
       std::string raw;
-      assert(recv_all(fd, raw, 65536));
+      if (!recv_all(fd, raw, 65536)) {
+        close_socket(fd);
+        break;
+      }
       requests_.push_back(parse(raw));
 
       std::ostringstream resp;
@@ -209,16 +217,17 @@ std::map<std::string, std::string> parse_form(const std::string& body) {
 void test_signatures() {
   const auto hash = up366::collector::desktop_login_password_hash("secret", md5_hex);
   const auto expected_hash = md5_hex(md5_hex("secret") + "fa&s*l%$k!fq$k!ld@fjlk");
-  assert(hash == expected_hash);
-  assert(is_hex(hash, 32, false, true));
+  require(hash == expected_hash, "password hash mismatch");
+  require(is_hex(hash, 32, false, true), "password hash must be 32 lowercase hex chars");
 
   constexpr uint64_t ts_ms = 1700000000123ULL;
   const auto ut = up366::collector::desktop_login_ut("13800138000", hash, ts_ms, md5_hex);
   const auto ts = md5_hex("1700000000123");
-  assert(is_hex(ut, 64, false, true));
-  assert(ut.substr(0, 10) == ts.substr(0, 10));
-  assert(ut.substr(10, 32) == md5_hex("13800138000" + hash + "loginEncryptionParameter" + ts));
-  assert(ut.substr(42) == ts.substr(10));
+  require(is_hex(ut, 64, false, true), "ut must be 64 lowercase hex chars");
+  require(ut.substr(0, 10) == ts.substr(0, 10), "ut prefix mismatch");
+  require(ut.substr(10, 32) == md5_hex("13800138000" + hash + "loginEncryptionParameter" + ts),
+          "ut middle digest mismatch");
+  require(ut.substr(42) == ts.substr(10), "ut suffix mismatch");
 }
 
 void test_header_helpers() {
@@ -230,28 +239,28 @@ void test_header_helpers() {
     }
     return false;
   };
-  assert(has(login, "Authorization;"));
-  assert(has(login, "u3t;"));
-  assert(has(login, "X-App-Name: student-pc"));
-  assert(has(login, "x-requested-with: PC"));
-  assert(has(login, "user-agent: PC-Up366-Student 6.14.3"));
-  assert(has(login, "Content-Type: application/x-www-form-urlencoded"));
-  assert(has(login, "Sec-Fetch-Site: none"));
-  assert(has(login, "Sec-Fetch-Mode: no-cors"));
-  assert(has(login, "Sec-Fetch-Dest: empty"));
+  require(has(login, "Authorization;"), "missing empty Authorization header");
+  require(has(login, "u3t;"), "missing empty u3t header");
+  require(has(login, "X-App-Name: student-pc"), "missing X-App-Name");
+  require(has(login, "x-requested-with: PC"), "missing x-requested-with");
+  require(has(login, "user-agent: PC-Up366-Student 6.14.3"), "missing desktop user-agent");
+  require(has(login, "Content-Type: application/x-www-form-urlencoded"), "missing content-type");
+  require(has(login, "Sec-Fetch-Site: none"), "missing Sec-Fetch-Site");
+  require(has(login, "Sec-Fetch-Mode: no-cors"), "missing Sec-Fetch-Mode");
+  require(has(login, "Sec-Fetch-Dest: empty"), "missing Sec-Fetch-Dest");
 
   const auto desktop = up366::collector::form_headers(
       "https://course-api.up366.cn/client/course/list-of-student/v2", FormContext::StudentDesktop);
-  assert(has(desktop, "User-Agent: PC-Up366-Student 6.14.3"));
-  assert(has(desktop, "Accept: */*"));
-  assert(has(desktop, "Referer: https://student.up366.cn/"));
-  assert(!has(desktop, "Custom-Agent: student-web-6.12.1"));
+  require(has(desktop, "User-Agent: PC-Up366-Student 6.14.3"), "missing desktop form User-Agent");
+  require(has(desktop, "Accept: */*"), "missing desktop form Accept");
+  require(has(desktop, "Referer: https://student.up366.cn/"), "missing desktop form Referer");
+  require(!has(desktop, "Custom-Agent: student-web-6.12.1"), "unexpected Custom-Agent on desktop form");
 
   const auto report = up366::collector::form_headers(
       "https://user-report-api.up366.cn/client/user/study-task/task-test/report-v2",
       FormContext::ReportWeb);
-  assert(has(report, "Origin: https://report1.up366.cn"));
-  assert(has(report, "Referer: https://report1.up366.cn/"));
+  require(has(report, "Origin: https://report1.up366.cn"), "missing report Origin");
+  require(has(report, "Referer: https://report1.up366.cn/"), "missing report Referer");
 }
 
 void test_native_login_wire_success() {
@@ -273,44 +282,47 @@ void test_native_login_wire_success() {
 
   const DesktopEndpoints endpoints{server.origin(), server.origin()};
   const auto session = up366::collector::login_student("13800138000", "secret123", endpoints);
-  assert(session.uid == 424242);
-  assert(session.cookie == "CASTGC=mock_tgc_value; EXTRA=ok");
+  require(session.uid == 424242, "unexpected uid");
+  require(session.cookie == "CASTGC=mock_tgc_value; EXTRA=ok", "unexpected cookie jar export");
 
-  assert(server.requests().size() == 2);
+  require(server.requests().size() == 2, "expected 2 HTTP requests");
   const auto& login_req = server.requests()[0];
-  assert(login_req.request_line == "POST /v2/tickets-v3 HTTP/1.1");
-  assert(login_req.headers.at("user-agent") == "PC-Up366-Student 6.14.3");
-  assert(login_req.headers.at("x-app-name") == "student-pc");
-  assert(login_req.headers.at("x-requested-with") == "PC");
-  assert(login_req.headers.at("content-type") == "application/x-www-form-urlencoded");
-  assert(login_req.headers.contains("authorization"));
-  assert(login_req.headers.at("authorization").empty());
-  assert(login_req.headers.contains("u3t"));
-  assert(login_req.headers.at("u3t").empty());
-  assert(is_hex(login_req.headers.at("clientid"), 32, true, false));
-  assert(is_hex(login_req.headers.at("u3r"), 32, false, true));
-  assert(login_req.headers.at("sec-fetch-site") == "none");
-  assert(login_req.headers.at("sec-fetch-mode") == "no-cors");
-  assert(login_req.headers.at("sec-fetch-dest") == "empty");
-  assert(login_req.headers.at("accept-language") == "en-US");
-  assert(login_req.headers.at("cache-control") == "no-cache");
-  assert(!login_req.headers.contains("custom-agent"));
+  require(login_req.request_line == "POST /v2/tickets-v3 HTTP/1.1", "unexpected login request line");
+  require(login_req.headers.at("user-agent") == "PC-Up366-Student 6.14.3", "unexpected login UA");
+  require(login_req.headers.at("x-app-name") == "student-pc", "unexpected x-app-name");
+  require(login_req.headers.at("x-requested-with") == "PC", "unexpected x-requested-with");
+  require(login_req.headers.at("content-type") == "application/x-www-form-urlencoded", "unexpected content-type");
+  require(login_req.headers.contains("authorization"), "Authorization header missing on wire");
+  require(login_req.headers.at("authorization").empty(), "Authorization header should be empty");
+  require(login_req.headers.contains("u3t"), "u3t header missing on wire");
+  require(login_req.headers.at("u3t").empty(), "u3t header should be empty on login");
+  require(is_hex(login_req.headers.at("clientid"), 32, true, false), "invalid clientId format");
+  require(is_hex(login_req.headers.at("u3r"), 32, false, true), "invalid u3r format");
+  require(login_req.headers.at("sec-fetch-site") == "none", "unexpected sec-fetch-site");
+  require(login_req.headers.at("sec-fetch-mode") == "no-cors", "unexpected sec-fetch-mode");
+  require(login_req.headers.at("sec-fetch-dest") == "empty", "unexpected sec-fetch-dest");
+  require(login_req.headers.at("accept-language") == "en-US", "unexpected accept-language");
+  require(login_req.headers.at("cache-control") == "no-cache", "unexpected cache-control");
+  require(!login_req.headers.contains("custom-agent"), "unexpected custom-agent on native login");
 
   // Matches the 130-byte content-length observed on Windows client 6.14.3 for an 11-digit phone number.
-  assert(login_req.body.size() == 130);
+  require(login_req.body.size() == 130, "unexpected login body length");
   const auto form = parse_form(login_req.body);
-  assert(form.at("username") == "13800138000");
-  assert(form.at("password") == up366::collector::desktop_login_password_hash("secret123", md5_hex));
-  assert(is_hex(form.at("ut"), 64, false, true));
+  require(form.at("username") == "13800138000", "unexpected username field");
+  require(form.at("password") == up366::collector::desktop_login_password_hash("secret123", md5_hex),
+          "unexpected password hash field");
+  require(is_hex(form.at("ut"), 64, false, true), "unexpected ut field");
 
   const auto& user_req = server.requests()[1];
-  assert(user_req.request_line == "POST /client/user/currentuser HTTP/1.1");
-  assert(user_req.headers.at("user-agent") == "PC-Up366-Student 6.14.3");
-  assert(user_req.headers.at("clientid") == login_req.headers.at("clientid"));
-  assert(user_req.headers.at("u3t") == "TGT-MOCK-1");
-  assert(user_req.headers.at("cookie").find("CASTGC=mock_tgc_value") != std::string::npos);
-  assert(user_req.headers.at("cookie").find("EXTRA=ok") != std::string::npos);
-  assert(!user_req.headers.contains("custom-agent"));
+  require(user_req.request_line == "POST /client/user/currentuser HTTP/1.1", "unexpected currentuser line");
+  require(user_req.headers.at("user-agent") == "PC-Up366-Student 6.14.3", "unexpected currentuser UA");
+  require(user_req.headers.at("clientid") == login_req.headers.at("clientid"), "clientId changed between calls");
+  require(user_req.headers.at("u3t") == "TGT-MOCK-1", "unexpected u3t on currentuser");
+  require(user_req.headers.at("cookie").find("CASTGC=mock_tgc_value") != std::string::npos,
+          "CASTGC cookie not forwarded");
+  require(user_req.headers.at("cookie").find("EXTRA=ok") != std::string::npos,
+          "EXTRA cookie not forwarded");
+  require(!user_req.headers.contains("custom-agent"), "unexpected custom-agent on currentuser");
 }
 
 void expect_login_error(const std::vector<MockReply>& replies, int expected_status) {
@@ -320,37 +332,43 @@ void expect_login_error(const std::vector<MockReply>& replies, int expected_stat
   try {
     (void)up366::collector::login_student("13800138000", "wrong", endpoints);
   } catch (const UpstreamError& e) {
-    assert(e.status == expected_status);
+    require(e.status == expected_status,
+            "expected status " + std::to_string(expected_status) + ", got " + std::to_string(e.status));
     threw = true;
   }
-  assert(threw);
+  require(threw, "expected UpstreamError " + std::to_string(expected_status));
 }
 
 } // namespace
 
 int main() {
-  test_signatures();
-  test_header_helpers();
-  test_native_login_wire_success();
+  try {
+    test_signatures();
+    test_header_helpers();
+    test_native_login_wire_success();
 
-  expect_login_error(
-      {{200, {}, R"({"result":{"code":-27,"msg":"bad credentials"}})"}},
-      401);
-  expect_login_error(
-      {{200, {}, R"({"result":{"code":-29,"msg":"rate limited"}})"}},
-      429);
-  expect_login_error(
-      {{200, {"Set-Cookie: CASTGC=x; Path=/"},
-        R"({"result":{"code":-26,"msg":"ok"},"data":{"tgt":"TGT-1","uType":101}})"}},
-      403);
-  expect_login_error(
-      {{200, {"Set-Cookie: CASTGC=x; Path=/"},
-        R"({"result":{"code":-26,"msg":"ok"},"data":{"uType":102}})"}},
-      502);
-  expect_login_error(
-      {{200, {}, R"({"result":{"code":-26,"msg":"ok"},"data":{"tgt":"TGT-1","uType":102}})"}},
-      502);
+    expect_login_error(
+        {{200, {}, R"({"result":{"code":-27,"msg":"bad credentials"}})"}},
+        401);
+    expect_login_error(
+        {{200, {}, R"({"result":{"code":-29,"msg":"rate limited"}})"}},
+        429);
+    expect_login_error(
+        {{200, {"Set-Cookie: CASTGC=x; Path=/"},
+          R"({"result":{"code":-26,"msg":"ok"},"data":{"tgt":"TGT-1","uType":101}})"}},
+        403);
+    expect_login_error(
+        {{200, {"Set-Cookie: CASTGC=x; Path=/"},
+          R"({"result":{"code":-26,"msg":"ok"},"data":{"uType":102}})"}},
+        502);
+    expect_login_error(
+        {{200, {}, R"({"result":{"code":-26,"msg":"ok"},"data":{"tgt":"TGT-1","uType":102}})"}},
+        502);
 
-  std::cout << "web_request_tests passed\n";
-  return 0;
+    std::cout << "web_request_tests passed\n";
+    return 0;
+  } catch (const std::exception& e) {
+    std::cerr << "web_request_tests failed: " << e.what() << '\n';
+    return 1;
+  }
 }
