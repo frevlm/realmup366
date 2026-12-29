@@ -406,6 +406,50 @@ std::optional<double> jnum_opt(const json& o, const char* k) {
   return std::nullopt;
 }
 
+bool contains_any(const std::string& s, std::initializer_list<const char*> keys) {
+  for (const char* k : keys) if (s.find(k) != std::string::npos) return true;
+  return false;
+}
+
+// Whether `low` holds one of the words, not as part of a longer word.
+bool has_any_word(const std::string& low, std::initializer_list<const char*> words) {
+  for (std::string_view w : words)
+    for (size_t p = 0; (p = low.find(w, p)) != std::string::npos; ++p) {
+      const size_t e = p + w.size();
+      if ((p == 0 || !std::isalnum(uc(low[p - 1]))) && (e == low.size() || !std::isalnum(uc(low[e])))) return true;
+    }
+  return false;
+}
+
+struct Kind {
+  const char* id;     // tags Anki notes
+  const char* label;  // shown with the question
+};
+
+Kind classify(const std::string& sec, const std::string& type, const json& opts, const json& blanks, bool has_audio) {
+  const std::string ctx = sec + " " + type, low = lower_ascii(ctx);
+  if (has_audio || contains_any(ctx, {"听力", "听后", "听对话", "听短文"}) || has_any_word(low, {"listen", "listening", "audio"}))
+    return {"listening", "听力题"};
+  if (contains_any(ctx, {"短文改错", "改错"}) || has_any_word(low, {"error correction"}))
+    return {"error_correction", "短文改错"};
+  const bool explicit_cloze = contains_any(ctx, {"语法填空", "短文填空"});
+  if (contains_any(ctx, {"七选五", "7选5", "选填题", "还原句子"}) || (!explicit_cloze && opts.size() >= 6 && blanks.size() >= 3))
+    return {"reading_7_choose_5", "七选五"};
+  if (explicit_cloze || (contains_any(ctx, {"填空"}) && blanks.size() >= 4 && opts.size() < 6))
+    return {"cloze_grammar", "语法填空"};
+  if (contains_any(ctx, {"词汇", "单词"}) || has_any_word(low, {"vocab", "vocabulary", "pk"}))
+    return {"vocab", "词汇练习"};
+  if (contains_any(ctx, {"跟读", "朗读", "口语", "语音"}) || has_any_word(low, {"speak", "speaking", "read aloud"}))
+    return {"speaking", "口语题"};
+  if (contains_any(ctx, {"写作", "作文", "书面表达", "翻译", "应用文", "读后续写"}) || has_any_word(low, {"writing", "essay"}))
+    return {"writing", "写作/翻译"};
+  if (contains_any(ctx, {"选择", "单选", "多选", "完形", "阅读理解"}) || (opts.size() >= 2 && opts.size() <= 5))
+    return {"choice", "选择/阅读"};
+  if (contains_any(ctx, {"填空", "拼写", "填词"}) || !blanks.empty())
+    return {"fill_blank", "填空题"};
+  return {"generic", "其他题型"};
+}
+
 struct ParsedAnswer {
   std::string answer_text;
   std::string analysis_text;
@@ -792,6 +836,10 @@ std::optional<json> parse_report_v2(const json& report_json,
       qobj["score"] = *user_score;
       qobj["scoreText"] = "得分 : " + fmt_score(*user_score);
     }
+    const auto kind = classify(sections[sidx]["title"].get<std::string>(), qtype_name, qobj["options"],
+                               qobj["blanks"], media.contains("audio"));
+    qobj["kind"] = kind.id;
+    qobj["kindLabel"] = kind.label;
     if (!media.empty()) qobj["media"] = std::move(media);
     if (!transcript.empty()) qobj["transcript"] = std::move(transcript);
 
@@ -820,8 +868,14 @@ std::optional<json> parse_report_v2(const json& report_json,
       {"tags", jstr(data, "courseName")},
       {"sections", std::move(non_empty)},
   };
-  if (auto sc = jnum_opt(ua, "score")) payload["score"] = *sc;
-  if (auto fs = jnum_opt(pi, "score")) payload["fullScore"] = *fs;
+  // Without a total from UP366, add up the questions.
+  for (const auto& [key, total] : {std::pair{"score", jnum_opt(ua, "score")}, std::pair{"fullScore", jnum_opt(pi, "score")}}) {
+    auto value = total;
+    for (const auto& s : value ? json::array() : payload["sections"])
+      for (const auto& q : s["questions"])
+        if (q.contains(key)) value = value.value_or(0) + q[key].get<double>();
+    if (value) payload[key] = *value;
+  }
   return payload;
 }
 

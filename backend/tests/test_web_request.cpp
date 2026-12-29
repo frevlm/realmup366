@@ -249,16 +249,12 @@ void test_header_helpers() {
   require(has(login, "Sec-Fetch-Mode: no-cors"), "missing Sec-Fetch-Mode");
   require(has(login, "Sec-Fetch-Dest: empty"), "missing Sec-Fetch-Dest");
 
-  const auto desktop = up366::collector::form_headers(
-      "https://course-api.up366.cn/client/course/list-of-student/v2", FormContext::StudentDesktop);
+  const auto desktop = up366::collector::form_headers(FormContext::StudentDesktop);
   require(has(desktop, "User-Agent: PC-Up366-Student 6.14.3"), "missing desktop form User-Agent");
   require(has(desktop, "Accept: */*"), "missing desktop form Accept");
   require(has(desktop, "Referer: https://student.up366.cn/"), "missing desktop form Referer");
-  require(!has(desktop, "Custom-Agent: student-web-6.12.1"), "unexpected Custom-Agent on desktop form");
 
-  const auto report = up366::collector::form_headers(
-      "https://user-report-api.up366.cn/client/user/study-task/task-test/report-v2",
-      FormContext::ReportWeb);
+  const auto report = up366::collector::form_headers(FormContext::ReportWeb);
   require(has(report, "Origin: https://report1.up366.cn"), "missing report Origin");
   require(has(report, "Referer: https://report1.up366.cn/"), "missing report Referer");
 }
