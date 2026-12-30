@@ -22,11 +22,6 @@ std::string trim(const std::string& s) {
   return s.substr(a, b - a);
 }
 
-std::string lower_ascii(std::string s) {
-  for (char& c : s) c = static_cast<char>(std::tolower(uc(c)));
-  return s;
-}
-
 std::string replace_all(std::string s, const std::string& f, const std::string& t) {
   if (f.empty()) return s;
   for (size_t p = 0; (p = s.find(f, p)) != std::string::npos; p += t.size()) s.replace(p, f.size(), t);
@@ -44,24 +39,6 @@ std::string jstr(const json& o, const char* k, const std::string& def = "") {
     std::ostringstream os; os << d; return os.str();
   }
   return def;
-}
-
-std::optional<double> jnum_opt(const json& o, const char* k) {
-  if (!o.is_object() || !o.contains(k) || o[k].is_null()) return std::nullopt;
-  const auto& v = o[k];
-  if (v.is_number()) {
-    double d = v.get<double>();
-    return std::isfinite(d) ? std::optional<double>(d) : std::nullopt;
-  }
-  if (v.is_string()) {
-    try {
-      size_t idx = 0;
-      std::string s = v.get<std::string>();
-      double d = std::stod(s, &idx);
-      if (idx == s.size() && std::isfinite(d)) return d;
-    } catch (...) {}
-  }
-  return std::nullopt;
 }
 
 std::string esc_html(const std::string& s) {
@@ -114,53 +91,6 @@ std::string render_rich_html(const std::string& s) {
     ++i;
   }
   return o;
-}
-
-bool contains_any(const std::string& s, std::initializer_list<const char*> keys) {
-  for (const char* k : keys) if (s.find(k) != std::string::npos) return true;
-  return false;
-}
-
-bool has_word(const std::string& low, const char* word) {
-  std::string_view w(word);
-  for (size_t p = 0; (p = low.find(w, p)) != std::string::npos; ++p) {
-    bool left_ok = (p == 0) || !std::isalnum(uc(low[p - 1]));
-    size_t e = p + w.size();
-    bool right_ok = (e == low.size()) || !std::isalnum(uc(low[e]));
-    if (left_ok && right_ok) return true;
-  }
-  return false;
-}
-
-bool has_any_word(const std::string& low, std::initializer_list<const char*> words) {
-  for (const char* w : words) if (has_word(low, w)) return true;
-  return false;
-}
-
-std::string classify(const std::string& sec, const std::string& type, const json& opts, const json& blanks, const json& media) {
-  std::string ctx = sec + " " + type;
-  std::string low = lower_ascii(ctx);
-  bool has_audio = media.is_object() && media.contains("audio") && media["audio"].is_array() && !media["audio"].empty();
-  if (has_audio || contains_any(ctx, {"听力", "听后", "听对话", "听短文"}) || has_any_word(low, {"listen", "listening", "audio"}))
-    return "listening";
-  if (contains_any(ctx, {"短文改错", "改错"}) || has_word(low, "error correction"))
-    return "error_correction";
-  bool explicit_cloze = contains_any(ctx, {"语法填空", "短文填空"});
-  if (contains_any(ctx, {"七选五", "7选5", "选填题", "还原句子"}) || (!explicit_cloze && opts.size() >= 6 && blanks.size() >= 3))
-    return "reading_7_choose_5";
-  if (explicit_cloze || (contains_any(ctx, {"填空"}) && blanks.size() >= 4 && opts.size() < 6))
-    return "cloze_grammar";
-  if (contains_any(ctx, {"词汇", "单词"}) || has_any_word(low, {"vocab", "vocabulary", "pk"}))
-    return "vocab";
-  if (contains_any(ctx, {"跟读", "朗读", "口语", "语音"}) || has_any_word(low, {"speak", "speaking", "read aloud"}))
-    return "speaking";
-  if (contains_any(ctx, {"写作", "作文", "书面表达", "翻译", "应用文", "读后续写"}) || has_any_word(low, {"writing", "essay"}))
-    return "writing";
-  if (contains_any(ctx, {"选择", "单选", "多选", "完形", "阅读理解"}) || (opts.size() >= 2 && opts.size() <= 5))
-    return "choice";
-  if (contains_any(ctx, {"填空", "拼写", "填词"}) || !blanks.empty())
-    return "fill_blank";
-  return "generic";
 }
 
 std::string sanitize_filename(const std::string& raw) {
@@ -270,62 +200,17 @@ article { padding: 4px 0 12px; border-bottom: 1px dashed #cbd5e1; break-inside: 
 
 } // namespace
 
-std::string kind_label_of(const std::string& kind) {
-  if (kind == "fill_blank") return "填空题";
-  if (kind == "cloze_grammar") return "语法填空";
-  if (kind == "reading_7_choose_5") return "七选五";
-  if (kind == "error_correction") return "短文改错";
-  if (kind == "choice") return "选择/阅读";
-  if (kind == "listening") return "听力题";
-  if (kind == "vocab") return "词汇练习";
-  if (kind == "speaking") return "口语题";
-  if (kind == "writing") return "写作/翻译";
-  return "其他题型";
-}
-
-FormattedQuestion format_question(const json& raw, const std::string& section_title) {
-  FormattedQuestion fq;
-  fq.stem = jstr(raw, "stem", jstr(raw, "stemMd"));
-  fq.stem_blank = jstr(raw, "stemBlank", jstr(raw, "stemMdBlank", fq.stem));
-  fq.answer = jstr(raw, "answer");
-  fq.analysis = jstr(raw, "analysis");
-
-  std::string qtype = jstr(raw, "type");
-  json blanks = raw.contains("blanks") && raw["blanks"].is_array() ? raw["blanks"] : json::array();
-  json opts = raw.contains("options") && raw["options"].is_array() ? raw["options"] : json::array();
-  json media = raw.contains("media") && raw["media"].is_object() ? raw["media"] : json::object();
-
-  fq.kind = classify(section_title, qtype, opts, blanks, media);
-
-  bool has_bool_wrong = raw.contains("isWrong") && raw["isWrong"].is_boolean();
-  bool wrong = has_bool_wrong ? raw["isWrong"].get<bool>() : false;
-  if (!has_bool_wrong) {
-    for (const auto& b : blanks) if (b.is_object() && jstr(b, "status") == "error") { wrong = true; break; }
-    if (!wrong) {
-      auto sc = jnum_opt(raw, "score"), fs = jnum_opt(raw, "fullScore");
-      if (sc && fs) wrong = *sc < *fs;
-    }
-  }
-  fq.is_wrong = wrong;
-
-  if (!media.empty()) fq.extra["media"] = media;
-  if (raw.contains("transcript") && raw["transcript"].is_string() && !raw["transcript"].get<std::string>().empty())
-    fq.extra["transcript"] = raw["transcript"];
-  return fq;
-}
-
 std::optional<ExportFile> export_report(json report, const std::string& format, bool only_wrong) {
   auto& sections = report["sections"].get_ref<json::array_t&>();
   for (auto& s : sections) {
     auto& questions = s["questions"].get_ref<json::array_t&>();
     if (only_wrong) std::erase_if(questions, [](const json& q) { return !q.value("isWrong", false); });
-    for (auto& q : questions) q.erase("id");
   }
   std::erase_if(sections, [](const json& s) { return s["questions"].empty(); });
 
   const std::string name = jstr(report, "title"), suffix = only_wrong ? "（仅错题）" : "";
   const std::string file = sanitize_filename(name) + suffix + "." + format;
-  if (format == "json") // the shape POST /api/reports takes
+  if (format == "json")
     return ExportFile{file, "application/json", json{{"title", name + suffix}, {"sections", sections}}.dump(2)};
   for (const auto& f : kFormats) {
     if (f.name != format) continue;
@@ -343,26 +228,27 @@ json realtudy_items(const json& report) {
   static const std::regex blank(R"(_+\(\d+\)_+)"), numbered(R"(^\d+- )"), slash(R"(\s*/\s*)");
   json items = json::array();
   for (const auto& section : report.value("sections", json::array())) {
-    for (const auto& raw : section.value("questions", json::array())) {
-      const auto q = format_question(raw, jstr(section, "title"));
-      const bool fill = q.kind == "fill_blank" && raw.value("blanks", json::array()).size() <= 1;
-      if (!q.is_wrong || !q.extra.empty() || (q.kind != "choice" && !fill)) continue;
+    for (const auto& q : section.value("questions", json::array())) {
+      const auto kind = jstr(q, "kind"), analysis = jstr(q, "analysis");
+      const bool fill = kind == "fill_blank" && q.value("blanks", json::array()).size() <= 1;
+      if (!q.value("isWrong", false) || q.contains("media") || q.contains("transcript") || (kind != "choice" && !fill))
+        continue;
       // The analysis ends with the teacher's comment, which may name the student.
-      json body = {{"kind", fill ? "fill" : "choice"}, {"question", std::regex_replace(q.stem_blank, blank, "____")},
-                   {"explain", trim(q.analysis.substr(0, q.analysis.find("批注：")))}, {"source", "up366"}};
+      json body = {{"kind", fill ? "fill" : "choice"}, {"question", std::regex_replace(jstr(q, "stemBlank"), blank, "____")},
+                   {"explain", trim(analysis.substr(0, analysis.find("批注：")))}, {"source", "up366"}};
       json& answer = body["answer"] = json::array();
       if (fill) { // "1- who/that": every accepted answer
-        const auto text = std::regex_replace(trim(q.answer), numbered, "");
+        const auto text = std::regex_replace(trim(jstr(q, "answer")), numbered, "");
         for (std::sregex_token_iterator it(text.begin(), text.end(), slash, -1), end; it != end; ++it)
           if (it->length()) answer.push_back(it->str());
         if (body["question"].get<std::string>().find("____") == std::string::npos) continue;
       } else { // "C" or "AC": the options' places
         std::string labels;
-        for (const auto& option : raw.value("options", json::array())) {
+        for (const auto& option : q.value("options", json::array())) {
           body["options"].push_back(jstr(option, "content"));
           labels += jstr(option, "label").substr(0, 1);
         }
-        for (const char c : q.answer)
+        for (const char c : jstr(q, "answer"))
           if (std::isupper(static_cast<unsigned char>(c)) && labels.find(c) != std::string::npos)
             answer.push_back(labels.find(c));
         if (labels.size() < 2) continue;

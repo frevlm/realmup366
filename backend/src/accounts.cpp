@@ -4,6 +4,8 @@
 #include <charconv>
 #include <vector>
 
+#include "db_queries.hpp"
+
 namespace up366 {
 namespace {
 
@@ -13,7 +15,6 @@ constexpr size_t kTokenSize = 32;
 constexpr size_t kMaxCookieSize = 8192;
 constexpr size_t kNonceSize = crypto_aead_xchacha20poly1305_ietf_NPUBBYTES;
 constexpr size_t kTagSize = crypto_aead_xchacha20poly1305_ietf_ABYTES;
-constexpr std::string_view kBindingCookieVersion = "v2:";
 
 void respond(httplib::Response& response, int status, const json& body) {
   response.status = status;
@@ -52,13 +53,9 @@ std::string cookie(const httplib::Request& request, std::string_view name) {
   while (!remaining.empty()) {
     const auto end = remaining.find(';');
     auto part = remaining.substr(0, end);
-    const auto start = part.find_first_not_of(" \t");
-    if (start != std::string_view::npos) {
-      part.remove_prefix(start);
-      const auto equal = part.find('=');
-      if (equal != std::string_view::npos && part.substr(0, equal) == name)
-        return std::string(part.substr(equal + 1));
-    }
+    part.remove_prefix(std::min(part.find_first_not_of(" \t"), part.size()));
+    if (part.starts_with(name) && part.substr(name.size()).starts_with('='))
+      return std::string(part.substr(name.size() + 1));
     if (end == std::string_view::npos) break;
     remaining.remove_prefix(end + 1);
   }
@@ -78,36 +75,23 @@ void session_cookie(httplib::Response& response, const std::string& token) {
       "; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=" + (token.empty() ? "0" : "604800"));
 }
 
-std::string string_field(const json& body, const char* name) {
-  const auto it = body.find(name);
-  return it != body.end() && it->is_string() ? it->get<std::string>() : "";
+std::string string_field(const std::string& body, const char* name) {
+  const auto object = json::parse(body, nullptr, false);
+  const auto it = object.find(name);
+  return it != object.end() && it->is_string() ? it->get<std::string>() : "";
 }
 
-template <class Int>
-std::optional<Int> parse_nonnegative(std::string_view text) {
-  Int value{};
+std::string lowercase(std::string text) {
+  for (char& c : text)
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  return text;
+}
+
+std::optional<int64_t> parse_id(std::string_view text) {
+  int64_t value{};
   const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
   if (error != std::errc{} || end != text.data() + text.size() || value < 0) return std::nullopt;
   return value;
-}
-
-std::optional<AccountAction> parse_account_action(std::string_view action) {
-  if (action == "grant-admin") return AccountAction::grant_admin;
-  if (action == "revoke-admin") return AccountAction::revoke_admin;
-  if (action == "disable") return AccountAction::disable;
-  if (action == "enable") return AccountAction::enable;
-  if (action == "revoke-sessions") return AccountAction::revoke_sessions;
-  return std::nullopt;
-}
-
-bool require_admin(const std::optional<Account>& account, httplib::Response& response) {
-  if (!account)
-    respond(response, 401, {{"error", "请先登录本站账号"}, {"code", "session_required"}});
-  else if (!account->is_admin)
-    respond(response, 403, {{"error", "需要管理员权限"}});
-  else
-    return true;
-  return false;
 }
 
 bool valid_cookie(const std::string& cookie) {
@@ -115,13 +99,13 @@ bool valid_cookie(const std::string& cookie) {
       std::all_of(cookie.begin(), cookie.end(), [](unsigned char c) { return c >= 0x20 && c < 0x7f; });
 }
 
+// A binding's cookie is sealed with its account and UID as associated data.
 std::string binding_owner(int64_t account_id, int64_t uid) {
   return std::to_string(account_id) + ":" + std::to_string(uid);
 }
 
 template <class F>
 void handle(httplib::Response& response, F&& fn) {
-  response.set_header("Cache-Control", "no-store");
   try {
     fn();
   } catch (const collector::UpstreamError& e) {
@@ -138,8 +122,8 @@ bool account_write_allowed(const httplib::Request& request) {
   return request.get_header_value("X-UP366-Request") == "1";
 }
 
-Accounts::Accounts(Database& db, const std::string& cookie_key, Realtudy realtudy)
-    : db_(db), realtudy_(std::move(realtudy)) {
+Accounts::Accounts(pg::pool& pool, const std::string& cookie_key, Realtudy realtudy)
+    : pool_(pool), realtudy_(std::move(realtudy)) {
   if (sodium_init() < 0) throw std::runtime_error("libsodium initialization failed");
   if (!unhex(cookie_key, key_.data(), key_.size()))
     throw std::invalid_argument("UP366_COOKIE_KEY must be 64 hexadecimal characters");
@@ -147,30 +131,22 @@ Accounts::Accounts(Database& db, const std::string& cookie_key, Realtudy realtud
 
 std::optional<Account> Accounts::authenticate(const httplib::Request& request) {
   const auto hash = request_token_hash(request);
-  return hash.empty() ? std::nullopt : db_.session_account(hash);
+  if (hash.empty()) return std::nullopt;
+  pg::conn c(pool_);
+  const auto row = db::session_account(c, hash);
+  if (!row) return std::nullopt;
+  return Account{row->id, row->username, row->is_admin};
 }
 
 bool Accounts::allow_attempt(const std::string& key, int limit) {
   std::lock_guard lock(attempts_mutex_);
   const auto now = std::chrono::steady_clock::now();
   std::erase_if(attempts_, [now](const auto& entry) { return entry.second.until <= now; });
-  auto existing = attempts_.find(key);
-  if (existing == attempts_.end()) {
-    if (attempts_.size() >= 4096) {
-      auto victim = std::min_element(
-          attempts_.begin(), attempts_.end(),
-          [](const auto& a, const auto& b) {
-            return a.second.until != b.second.until
-                ? a.second.until < b.second.until
-                : a.second.count < b.second.count;
-          });
-      if (victim != attempts_.end()) attempts_.erase(victim);
-    }
-    attempts_.emplace(key, Attempts{now + std::chrono::minutes(5), 1});
-    return true;
-  }
-  if (existing->second.count >= limit) return false;
-  ++existing->second.count;
+  if (const auto existing = attempts_.find(key); existing != attempts_.end())
+    return existing->second.count < limit ? (++existing->second.count, true) : false;
+  if (attempts_.size() >= 4096)
+    attempts_.erase(std::ranges::min_element(attempts_, {}, [](const auto& entry) { return entry.second.until; }));
+  attempts_.emplace(key, Attempts{now + std::chrono::minutes(5), 1});
   return true;
 }
 
@@ -192,43 +168,32 @@ void Accounts::realtudy_callback(const httplib::Request& request, httplib::Respo
   const auto user = me && me->status == 200 ? json::parse(me->body, nullptr, false).value("data", json::object()) : json();
   if (!user.is_object() || !user.value("id", json()).is_number_integer() || !user.value("username", json()).is_string())
     return respond(response, 502, {{"error", "realtudy 没有确认登录，请重新登录"}});
-  auto token = new_token();
-  if (!db_.realtudy_sign_in(user["id"].get<int64_t>(), user["username"].get<std::string>(), token_hash(token)))
-    return respond(response, 403, {{"error", "账号已停用"}});
+  pg::conn c(pool_);
+  const auto account = db::realtudy_account(c, {.realtudy_id = user["id"].get<int64_t>(),
+                                                .username = user["username"].get<std::string>()});
+  if (account.disabled) return respond(response, 403, {{"error", "账号已停用"}});
+  const auto token = new_token();
+  db::delete_expired(c);
+  db::create_session(c, {.token_hash = token_hash(token), .account_id = account.id});
   session_cookie(response, token);
   state_cookie(response, "");
   response.set_redirect("/");
-}
-
-void Accounts::bind_native(const httplib::Request& request, httplib::Response& response, const Account& account) {
-  const auto body = json::parse(request.body, nullptr, false);
-  const auto username = string_field(body, "username");
-  const auto password = string_field(body, "password");
-  if (username.empty() || username.size() > 120 || username.find_first_of(" \t\r\n") != std::string::npos ||
-      password.empty() || password.size() > 60)
-    return respond(response, 400, {{"error", "请输入天学网账号和密码"}});
-
-  if (!native_slots_.try_acquire()) return respond(response, 429, {{"error", "登录服务繁忙，请稍后重试"}});
-  struct Slot {
-    std::counting_semaphore<4>& semaphore;
-    ~Slot() { semaphore.release(); }
-  } slot{native_slots_};
-  auto key = "up366:" + username;
-  for (char& c : key)
-    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-  if (!allow_attempt(key)) return respond(response, 429, {{"error", "尝试次数过多，请稍后重试"}});
-
-  const auto session = collector::login_student(username, password);
-  if (!valid_cookie(session.cookie)) return respond(response, 502, {{"error", "天学网返回的登录会话无效"}});
-  clear_attempts(key);
-  save_binding(request, response, account, session);
 }
 
 void Accounts::save_binding(const httplib::Request& request, httplib::Response& response,
                             const Account& account, const collector::StudentSession& session) {
   if (request.has_param("up366Uid") && binding_uid(account, request) != session.uid)
     return respond(response, 409, {{"error", "验证的天学网账号与要更新的账号不一致"}});
-  if (!db_.upsert_up366_binding(account.id, session.uid, encrypt_cookie(account.id, session.uid, session.cookie)))
+  const auto owner = binding_owner(account.id, session.uid);
+  std::vector<unsigned char> sealed(kNonceSize + session.cookie.size() + kTagSize);
+  randombytes_buf(sealed.data(), kNonceSize);
+  crypto_aead_xchacha20poly1305_ietf_encrypt(
+      sealed.data() + kNonceSize, nullptr, reinterpret_cast<const unsigned char*>(session.cookie.data()),
+      session.cookie.size(), reinterpret_cast<const unsigned char*>(owner.data()), owner.size(), nullptr,
+      sealed.data(), key_.data());
+  pg::conn c(pool_);
+  if (!db::upsert_up366_binding(c, {.up366_uid = session.uid, .account_id = account.id,
+                                    .up366_cookie = hex(sealed.data(), sealed.size())}))
     return respond(response, 409, {{"error", "该天学网账号已绑定到另一个本站账号"}});
   auto result = profile(account);
   result["boundUp366Uid"] = std::to_string(session.uid);
@@ -236,58 +201,46 @@ void Accounts::save_binding(const httplib::Request& request, httplib::Response& 
 }
 
 json Accounts::profile(const Account& account) {
+  pg::conn c(pool_);
   auto uids = json::array();
-  for (const auto uid : db_.bound_up366_uids(account.id)) uids.push_back(std::to_string(uid));
+  for (const auto& row : db::bound_up366_uids(c, account.id)) uids.push_back(std::to_string(row.up366_uid));
   return {{"id", std::to_string(account.id)}, {"username", account.username},
           {"isAdmin", account.is_admin}, {"up366Uids", std::move(uids)}};
 }
 
 int64_t Accounts::binding_uid(const Account& account, const httplib::Request& request) {
-  const auto uids = db_.bound_up366_uids(account.id);
+  const auto rows = [&] { pg::conn c(pool_); return db::bound_up366_uids(c, account.id); }();
   if (request.has_param("up366Uid")) {
     const auto requested = request.get_param_value("up366Uid");
-    for (const auto uid : uids)
-      if (std::to_string(uid) == requested) return uid;
+    for (const auto& row : rows)
+      if (std::to_string(row.up366_uid) == requested) return row.up366_uid;
     throw collector::UpstreamError(404, "未找到该天学网账号绑定");
   }
-  if (uids.empty()) throw collector::UpstreamError(409, "请先绑定天学网账号");
-  if (uids.size() != 1) throw collector::UpstreamError(400, "请选择一个天学网账号");
-  return uids.front();
+  if (rows.empty()) throw collector::UpstreamError(409, "请先绑定天学网账号");
+  if (rows.size() != 1) throw collector::UpstreamError(400, "请选择一个天学网账号");
+  return rows.front().up366_uid;
 }
 
-std::string Accounts::encrypt_cookie(int64_t account_id, int64_t uid, const std::string& cookie) const {
-  const auto owner = binding_owner(account_id, uid);
-  std::vector<unsigned char> encrypted(kNonceSize + cookie.size() + kTagSize);
-  randombytes_buf(encrypted.data(), kNonceSize);
-  crypto_aead_xchacha20poly1305_ietf_encrypt(
-      encrypted.data() + kNonceSize, nullptr, reinterpret_cast<const unsigned char*>(cookie.data()), cookie.size(),
-      reinterpret_cast<const unsigned char*>(owner.data()), owner.size(), nullptr, encrypted.data(), key_.data());
-  return std::string(kBindingCookieVersion) + hex(encrypted.data(), encrypted.size());
-}
-
-collector::StudentSession Accounts::upstream_session(const Account& account, int64_t uid) {
-  const auto stored = db_.bound_cookie(account.id, uid);
-  if (!stored) throw collector::UpstreamError(404, "未找到该天学网账号绑定");
-  std::string_view ciphertext = *stored;
-  const bool per_binding = ciphertext.starts_with(kBindingCookieVersion);
-  if (per_binding) ciphertext.remove_prefix(kBindingCookieVersion.size());
-  if (ciphertext.size() % 2 || ciphertext.size() <= (kNonceSize + kTagSize) * 2 ||
-      ciphertext.size() > (kNonceSize + kTagSize + kMaxCookieSize) * 2)
-    throw collector::UpstreamError(424, "无法读取天学网会话，请更新会话");
-  // The original single binding used only the project account ID.
-  const auto owner = per_binding ? binding_owner(account.id, uid) : std::to_string(account.id);
-  std::vector<unsigned char> encrypted(ciphertext.size() / 2);
-  std::string cookie(encrypted.size() - kNonceSize - kTagSize, '\0');
-  if (!unhex(ciphertext, encrypted.data(), encrypted.size()) ||
+collector::StudentSession Accounts::up366_session(const Account& account, int64_t uid) {
+  const auto row = [&] { pg::conn c(pool_); return db::bound_cookie(c, {.account_id = account.id, .up366_uid = uid}); }();
+  const std::string_view sealed = row ? std::string_view(row->up366_cookie) : std::string_view();
+  const auto owner = binding_owner(account.id, uid);
+  std::vector<unsigned char> bytes(sealed.size() / 2);
+  std::string cookie(std::max(bytes.size(), kNonceSize + kTagSize) - kNonceSize - kTagSize, '\0');
+  if (bytes.size() <= kNonceSize + kTagSize || bytes.size() > kNonceSize + kTagSize + kMaxCookieSize ||
+      !unhex(sealed, bytes.data(), bytes.size()) ||
       crypto_aead_xchacha20poly1305_ietf_decrypt(
-          reinterpret_cast<unsigned char*>(cookie.data()), nullptr, nullptr,
-          encrypted.data() + kNonceSize, encrypted.size() - kNonceSize,
-          reinterpret_cast<const unsigned char*>(owner.data()), owner.size(), encrypted.data(), key_.data()) != 0)
+          reinterpret_cast<unsigned char*>(cookie.data()), nullptr, nullptr, bytes.data() + kNonceSize,
+          bytes.size() - kNonceSize, reinterpret_cast<const unsigned char*>(owner.data()), owner.size(),
+          bytes.data(), key_.data()) != 0)
     throw collector::UpstreamError(424, "无法读取天学网会话，请更新会话");
   return {uid, std::move(cookie)};
 }
 
 void Accounts::mount(httplib::Server& server) {
+  const auto read = [](auto action) {
+    return [action](const httplib::Request& req, httplib::Response& res) { handle(res, [&] { action(req, res); }); };
+  };
   const auto write = [](auto action) {
     return [action](const httplib::Request& req, httplib::Response& res) {
       handle(res, [&] {
@@ -297,74 +250,87 @@ void Accounts::mount(httplib::Server& server) {
       });
     };
   };
-  // Signing in happens at realtudy, which sends the browser back to /api/account/realtudy.
-  server.Get("/api/account/realtudy/start", [this](const auto&, auto& res) {
-    handle(res, [&] {
-      const auto state = new_token();
-      state_cookie(res, state);
-      res.set_redirect(realtudy_.site + "/api/auth/up366?state=" + state);
+  const auto signed_in = [this](auto action) {
+    return [this, action](const httplib::Request& req, httplib::Response& res) {
+      const auto account = authenticate(req);
+      if (!account) return respond(res, 401, {{"error", "请先登录本站账号"}, {"code", "session_required"}});
+      action(req, res, *account);
+    };
+  };
+  const auto admin = [signed_in](auto action) {
+    return signed_in([action](const httplib::Request& req, httplib::Response& res, const Account& account) {
+      if (!account.is_admin) return respond(res, 403, {{"error", "需要管理员权限"}});
+      action(req, res, account);
     });
-  });
-  server.Get("/api/account/realtudy", [this](const auto& req, auto& res) {
-    handle(res, [&] { realtudy_callback(req, res); });
-  });
-  server.Post("/api/account/up366/bind", write([this](const auto& req, auto& res) {
-    const auto account = authenticate(req);
-    if (!account) return respond(res, 401, {{"error", "请先登录本站账号"}, {"code", "session_required"}});
-    bind_native(req, res, *account);
+  };
+
+  // Signing in happens at realtudy, which sends the browser back to /api/account/realtudy.
+  server.Get("/api/account/realtudy/start", read([this](const auto&, auto& res) {
+    const auto state = new_token();
+    state_cookie(res, state);
+    res.set_redirect(realtudy_.site + "/api/auth/up366?state=" + state);
   }));
+  server.Get("/api/account/realtudy", read([this](const auto& req, auto& res) { realtudy_callback(req, res); }));
   server.Post("/api/account/logout", write([this](const auto& req, auto& res) {
-    if (const auto hash = request_token_hash(req); !hash.empty()) db_.delete_session(hash);
+    if (const auto hash = request_token_hash(req); !hash.empty()) {
+      pg::conn c(pool_);
+      db::delete_session(c, hash);
+    }
     session_cookie(res, "");
     respond(res, 200, {{"ok", true}});
   }));
-  server.Get("/api/account", [this](const auto& req, auto& res) {
-    handle(res, [&] {
-      const auto account = authenticate(req);
-      if (!account) return respond(res, 401, {{"error", "请先登录"}, {"code", "session_required"}});
-      respond(res, 200, profile(*account));
-    });
-  });
-  server.Post("/api/account/up366", write([this](const auto& req, auto& res) {
-    const auto account = authenticate(req);
-    if (!account) return respond(res, 401, {{"error", "请先登录本站账号"}, {"code", "session_required"}});
-    const auto cookie = string_field(json::parse(req.body, nullptr, false), "cookie");
-    if (!valid_cookie(cookie)) return respond(res, 400, {{"error", "请输入有效的天学网请求 Cookie"}});
-    const auto uid = collector::current_student_uid(cookie);
-    save_binding(req, res, *account, {uid, cookie});
-  }));
-  server.Get("/api/admin/users", [this](const auto& req, auto& res) {
-    handle(res, [&] {
-      if (!require_admin(authenticate(req), res)) return;
-      const auto search = req.get_param_value("q");
-      const auto offset = req.has_param("offset")
-          ? parse_nonnegative<int>(req.get_param_value("offset")) : std::optional<int>(0);
-      if (search.size() > 32 || !offset)
-        return respond(res, 400, {{"error", "搜索词或分页参数无效"}});
-      respond(res, 200, db_.list_accounts(search, *offset));
-    });
-  });
-  server.Post(R"(/api/admin/users/(\d+)/action)", write([this](const auto& req, auto& res) {
-    const auto account = authenticate(req);
-    if (!require_admin(account, res)) return;
-    const auto target_id = parse_nonnegative<int64_t>(req.matches[1].str());
-    const auto action = parse_account_action(string_field(json::parse(req.body, nullptr, false), "action"));
-    if (!target_id || *target_id == 0 || !action)
-      return respond(res, 400, {{"error", "用户 ID 或操作无效"}});
-    if (account->id == *target_id)
-      return respond(res, 409, {{"error", "不能通过管理页操作当前账号"}});
+  server.Get("/api/account", read(signed_in([this](const auto&, auto& res, const Account& account) {
+    respond(res, 200, profile(account));
+  })));
 
-    switch (db_.change_account(account->id, request_token_hash(req), *target_id, *action)) {
-      case AccountChange::not_found:
-        return respond(res, 404, {{"error", "用户不存在"}});
-      case AccountChange::forbidden:
-        return respond(res, 403, {{"error", "管理员权限已失效，请刷新页面"}});
-      case AccountChange::conflict:
-        return respond(res, 409, {{"error", "请先启用该账号或撤销其管理员权限，再进行此操作"}});
-      case AccountChange::ok:
-        return respond(res, 200, {{"ok", true}});
-    }
-  }));
+  server.Post("/api/account/up366/bind", write(signed_in([this](const auto& req, auto& res, const Account& account) {
+    const auto username = string_field(req.body, "username");
+    const auto password = string_field(req.body, "password");
+    if (username.empty() || username.size() > 120 || username.find_first_of(" \t\r\n") != std::string::npos ||
+        password.empty() || password.size() > 60)
+      return respond(res, 400, {{"error", "请输入天学网账号和密码"}});
+    const auto key = "up366:" + lowercase(username);
+    if (!allow_attempt(key)) return respond(res, 429, {{"error", "尝试次数过多，请稍后重试"}});
+    const auto session = collector::login_student(username, password);
+    if (!valid_cookie(session.cookie)) return respond(res, 502, {{"error", "天学网返回的登录会话无效"}});
+    clear_attempts(key);
+    save_binding(req, res, account, session);
+  })));
+  server.Post("/api/account/up366", write(signed_in([this](const auto& req, auto& res, const Account& account) {
+    const auto cookie = string_field(req.body, "cookie");
+    if (!valid_cookie(cookie)) return respond(res, 400, {{"error", "请输入有效的天学网请求 Cookie"}});
+    save_binding(req, res, account, {collector::current_student_uid(cookie), cookie});
+  })));
+
+  server.Get("/api/admin/users", read(admin([this](const auto& req, auto& res, const Account&) {
+    const auto search = req.get_param_value("q");
+    const auto offset = parse_id(req.has_param("offset") ? req.get_param_value("offset") : "0");
+    if (search.size() > 32 || !offset)
+      return respond(res, 400, {{"error", "搜索词或分页参数无效"}});
+    constexpr int limit = 20;
+    pg::conn c(pool_);
+    auto rows = db::list_accounts(c, {.search = search, .limit = limit + 1, .offset = *offset});
+    const bool has_more = rows.size() > limit;
+    if (has_more) rows.pop_back();
+    auto items = json::array();
+    for (const auto& row : rows)
+      items.push_back({{"id", std::to_string(row.id)}, {"username", row.username}, {"isAdmin", row.is_admin},
+                       {"disabled", row.disabled}, {"bindingCount", row.binding_count}});
+    respond(res, 200, {{"items", std::move(items)}, {"limit", limit}, {"hasMore", has_more}});
+  })));
+  // Administrators are trusted: the actions do what they say, with no further checks.
+  server.Post(R"(/api/admin/users/(\d+)/action)", write(admin([this](const auto& req, auto& res, const Account& account) {
+    const auto id = parse_id(req.matches[1].str());
+    const auto action = string_field(req.body, "action");
+    if (!id) return respond(res, 400, {{"error", "用户 ID 无效"}});
+    if (*id == account.id) return respond(res, 409, {{"error", "不能通过管理页操作当前账号"}});
+    pg::conn c(pool_);
+    if (action == "grant-admin" || action == "revoke-admin") db::set_admin(c, {.is_admin = action == "grant-admin", .id = *id});
+    else if (action == "disable" || action == "enable") db::set_disabled(c, {.disabled = action == "disable", .id = *id});
+    else if (action != "revoke-sessions") return respond(res, 400, {{"error", "操作无效"}});
+    if (action == "disable" || action == "revoke-sessions") db::delete_account_sessions(c, *id);
+    respond(res, 200, {{"ok", true}});
+  })));
 }
 
 } // namespace up366

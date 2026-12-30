@@ -148,7 +148,7 @@ class CurlClient {
                      const std::string& cookie,
                      const DesktopAuth* auth = nullptr) {
     const std::string request_id = auth ? random_hex(16, false) : std::string{};
-    return post_raw(url, body, form_headers(url, context, auth, request_id), cookie,
+    return post_raw(url, body, form_headers(context, auth, request_id), cookie,
                     context == FormContext::StudentDesktop, false);
   }
 
@@ -369,10 +369,6 @@ bool matches_course(const json& item, const std::string& course) {
 int64_t current_student_uid(const std::string& cookie) {
   CurlClient client;
   return identify(client, cookie);
-}
-
-StudentSession login_student(const std::string& username, const std::string& password) {
-  return login_student(username, password, DesktopEndpoints{});
 }
 
 StudentSession login_student(const std::string& username, const std::string& password,

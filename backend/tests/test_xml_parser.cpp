@@ -65,6 +65,7 @@ void test_report() {
   const auto& sections = payload->at("sections");
   const auto& listening = sections.at(0).at("questions").at(0);
   require(listening.at("type") == "听力长对话", "inherited group type");
+  require(listening.at("kind") == "listening" && listening.at("kindLabel") == "听力题", "question kind");
   require(listening.at("transcript") == "A: Hello!", "inherited transcript");
   require(listening.at("media").at("audio").at(0).at("url") == "https://example.test/dialogue.mp3", "relative media URL");
   require(listening.at("options").size() == 2 && listening.at("answer") == "A", "options and answer");
@@ -130,16 +131,16 @@ void test_parser_edge_cases() {
 void test_realtudy_items() {
   const auto items = up366::realtudy_items(json::parse(R"json({"sections": [
     {"title": "单项选择", "questions": [
-      {"type": "单选题", "isWrong": true, "stemBlank": "My brother ____(1)____ here since 2019.",
+      {"type": "单选题", "kind": "choice", "isWrong": true, "stemBlank": "My brother ____(1)____ here since 2019.",
        "options": [{"label": "A", "content": "lives"}, {"label": "B", "content": "lived"},
                    {"label": "C", "content": "has lived"}],
        "answer": "C", "analysis": "since 2019 用现在完成时。\n\n批注：Tom 加油"},
-      {"type": "单选题", "isWrong": false, "stemBlank": "Right one", "answer": "A",
+      {"type": "单选题", "kind": "choice", "isWrong": false, "stemBlank": "Right one", "answer": "A",
        "options": [{"label": "A", "content": "x"}, {"label": "B", "content": "y"}]}]},
     {"title": "一、填空题", "questions": [
-      {"type": "填空题", "isWrong": true, "stemBlank": "It is ____(1)____ (wide) than it looks.",
+      {"type": "填空题", "kind": "fill_blank", "isWrong": true, "stemBlank": "It is ____(1)____ (wide) than it looks.",
        "blanks": [{"index": "1", "value": "wide", "status": "error"}], "answer": "1- wider/broader"},
-      {"type": "听力填空", "isWrong": true, "stemBlank": "____(1)____", "answer": "x",
+      {"type": "听力填空", "kind": "listening", "isWrong": true, "stemBlank": "____(1)____", "answer": "x",
        "media": {"audio": [{"url": "https://example.com/a.mp3"}]}}]}]})json"));
   require(items.size() == 2, "a wrong choice and a wrong fill-in go to realtudy, nothing else");
   require(items.at(0) == json::parse(R"json({"subject": "en", "body": {"kind": "choice",

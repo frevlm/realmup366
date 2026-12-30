@@ -8,7 +8,7 @@ ALTER TABLE app_accounts
 
 -- Assignments whose wrong answers have gone to realtudy.
 CREATE TABLE realtudy_pushed (
-    up366_uid BIGINT NOT NULL REFERENCES up366_users (up366_uid) ON DELETE CASCADE,
+    up366_uid     BIGINT NOT NULL REFERENCES up366_bindings (up366_uid) ON DELETE CASCADE,
     study_task_id TEXT NOT NULL,
     PRIMARY KEY (up366_uid, study_task_id)
 );
