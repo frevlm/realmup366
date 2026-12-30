@@ -80,9 +80,6 @@ code { font-size: var(--size-small); }
 .menu-list .ghost { justify-content: start; }
 .menu-list .ghost:not(.danger) { color: var(--text); }
 .menu-list .ghost[aria-pressed="true"] { color: var(--accent-text); font-weight: 600; }
-.choices, .blanks { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
-.choices .ghost[aria-pressed="true"] { --tint: 12%; color: var(--accent-text); font-weight: 600; }
-.blanks .field-input { width: auto; flex: 1 1 160px; }
 .menu-list hr { height: var(--space-3); margin: 0; border: 0; }
 .side .menu-list { top: auto; right: auto; bottom: calc(100% + var(--space-2)); left: 0; min-width: 240px; }
 

@@ -30,10 +30,7 @@ StudentSession login_student(const std::string& username, const std::string& pas
 nlohmann::json list_courses(const StudentSession& session);
 nlohmann::json list_assignments(const StudentSession& session, int64_t course_id, int limit, int offset);
 nlohmann::json fetch_assignment(const StudentSession& session, int64_t course_id, const std::string& task_id);
-// 错题订正: draws up to `count` wrong questions (null when none are left), then submits
-// the student's own answers ({questionId: [answer per blank]}) for that batch.
-nlohmann::json draw_correction(const StudentSession& session, int count);
-nlohmann::json submit_correction(const StudentSession& session, const nlohmann::json& drawn,
-                                 const nlohmann::json& answers, int64_t seconds);
+// 错题订正: draws up to `count` wrong questions from the 错题本 and hands in their standard answers.
+nlohmann::json correct_wrong_questions(const StudentSession& session, int count);
 
 } // namespace up366::collector

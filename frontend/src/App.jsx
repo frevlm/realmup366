@@ -259,103 +259,40 @@ function AssignmentDetail({ id, onBack }) {
   );
 }
 
-// 错题订正：抽 5 道错题，自己作答后交给天学网批改。
+// 错题订正：作答和判题在 realtudy，这里每次给天学网错题本的 5 道题交上标准答案。
 function Corrections({ uid }) {
-  const [batch, setBatch] = useState(null);
-  const [answers, setAnswers] = useState({});
-  const [results, setResults] = useState(null);
+  const [done, setDone] = useState(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
 
-  async function run(action) {
+  async function correct() {
+    if (!window.confirm('将从天学网错题本抽 5 道选择题或填空题，交上标准答案，老师能看到这次订正，提交后不能撤回。确定订正？')) return;
     setPending(true);
     setError('');
     try {
-      await action();
+      setDone((await api.correctWrongQuestions(uid)).questions);
     } catch (failure) {
       setError(failure.message);
     } finally {
       setPending(false);
     }
   }
-  const draw = () => run(async () => {
-    setBatch(await api.drawCorrection(uid));
-    setAnswers({});
-    setResults(null);
-  });
-  const submit = () => {
-    if (!window.confirm('提交后天学网会按你的作答批改，老师能看到这次订正，提交后不能撤回。确定提交？')) return;
-    run(async () => {
-      const { results: marked } = await api.submitCorrection(batch.batchId, answers);
-      setResults(Object.fromEntries(marked.map((item) => [item.id, item])));
-    });
-  };
-  const set = (id, index, value) => setAnswers((current) => {
-    const list = [...(current[id] ?? [])];
-    list[index] = value;
-    return { ...current, [id]: list };
-  });
-  const toggle = (question, label) => {
-    const chosen = answers[question.id]?.[0] ?? '';
-    set(question.id, 0, question.type === '2'
-      ? (chosen.includes(label) ? chosen.replace(label, '') : chosen + label)
-      : label);
-  };
-  const questions = batch?.questions ?? [];
 
   return (
-    <Page title="错题订正" meta={results
-      ? `订对 ${Object.values(results).filter((item) => item.right).length} / ${questions.length} 道`
-      : '每次抽 5 道选择题或填空题，自己作答后提交'}
-      tools={(
-        <div className="lg-glass pill">
-          <button className="ghost" disabled={pending} onClick={draw}>{batch ? '换一批' : '抽题'}</button>
-          {questions.length > 0 && !results && (
-            <button className="ghost" disabled={pending} onClick={submit}>提交订正</button>
-          )}
-        </div>
-      )}>
+    <Page title="错题订正" meta={done ? `已订正 ${done.length} 道` : '每次给错题本的 5 道选择题或填空题交上标准答案'}
+      tools={<div className="lg-glass pill"><button className="ghost" disabled={pending} onClick={correct}>订正 5 道</button></div>}>
       {error && <p className="assignment-error" role="alert">{error}</p>}
-      {pending && <p className="list-message" role="status">请稍候…</p>}
-      {batch && !questions.length && <p className="list-message">没有可订正的选择题或填空题</p>}
-      {questions.length > 0 && (
+      {pending && <p className="list-message" role="status">正在订正…</p>}
+      {done && !done.length && <p className="list-message">错题本里没有要订正的题</p>}
+      {done?.length > 0 && (
         <div className="sheet">
-          {questions.map((question) => {
-            const result = results?.[question.id];
-            const chosen = answers[question.id]?.[0] ?? '';
-            return (
-              <article className="question-item" key={question.id}>
-                <h3>
-                  {[question.number, question.name].filter(Boolean).join(' · ')}
-                  {result && <span className={result.right ? undefined : 'q-badge'}>{result.right ? '订对了' : '仍有错'}</span>}
-                </h3>
-                {question.stem && <p className="question-text">{question.stem}</p>}
-                {question.options.length > 0 && (
-                  <ul className="question-options">{question.options.map((option) => (
-                    <li key={option.label}><b>{option.label}</b>{option.content}</li>
-                  ))}</ul>
-                )}
-                {question.type === '1' || question.type === '2' ? (
-                  <div className="choices" role="group" aria-label="选择答案">
-                    {question.options.map((option) => (
-                      <button className="ghost" key={option.label} aria-pressed={chosen.includes(option.label)}
-                        disabled={pending || !!results} onClick={() => toggle(question, option.label)}>{option.label}</button>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="blanks">
-                    {Array.from({ length: question.blanks }, (_, index) => (
-                      <input className="field-input" key={index} aria-label={`第 ${index + 1} 空`}
-                        placeholder={`第 ${index + 1} 空`} disabled={pending || !!results}
-                        value={answers[question.id]?.[index] ?? ''}
-                        onChange={(event) => set(question.id, index, event.target.value)} />
-                    ))}
-                  </div>
-                )}
-                {result && !result.right && <p className="question-text"><strong>答案</strong>{'\n'}{result.answer}</p>}
-              </article>
-            );
-          })}
+          {done.map((question, index) => (
+            <article className="question-item" key={index}>
+              <h3>{[question.number, question.name].filter(Boolean).join(' · ')}</h3>
+              {question.stem && <p className="question-text">{question.stem}</p>}
+              <p className="question-text"><strong>答案</strong>{'\n'}{question.answer}</p>
+            </article>
+          ))}
         </div>
       )}
     </Page>

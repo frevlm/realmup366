@@ -897,16 +897,12 @@ json parse_correction_paper(const std::string& paper_xml, const std::string& ans
     const auto type = child_text(el.inner, "question_type");
     const auto key = keys.find(id);
     if (id.empty() || key == keys.end() || (type != "1" && type != "2" && type != "4" && type != "11")) continue;
-    json options = json::array();
-    for (const auto& on : find_tags(child_raw(el.inner, "options"), "option"))
-      if (auto text = strip_html_text(unwrap_cdata(on.inner)); !text.empty())
-        options.push_back({{"label", get_attr(on.open_tag, "id")}, {"content", std::move(text)}});
     auto name = child_text(el.inner, "qlib_qst_type_name");
     questions.push_back({{"id", id}, {"type", type}, {"name", name.empty() ? type_fallback_name(type) : name},
                          {"number", child_text(el.inner, "question_no")},
                          {"score", parse_double_opt(child_text(el.inner, "question_score")).value_or(0)},
                          {"stem", trim(replace_blank_placeholders(strip_html_text(child_text(el.inner, "question_text"))))},
-                         {"options", std::move(options)}, {"answers", key->second}});
+                         {"answers", key->second}});
   }
   return questions;
 }

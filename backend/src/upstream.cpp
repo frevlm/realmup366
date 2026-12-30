@@ -386,23 +386,6 @@ json finished(CurlClient& client, const std::string& cookie, int64_t course_id) 
 
 constexpr auto kCorrectionApi = "https://error-notebook-api.up366.cn/client/personalmistake/correction/";
 
-// Letters of a choice answer in order, or a blank's text with case and spacing evened out.
-std::string normalized(const std::string& text, bool choice) {
-  std::string out;
-  for (unsigned char c : text) {
-    if (choice) {
-      if (std::isalpha(c)) out += static_cast<char>(std::toupper(c));
-    } else if (std::isspace(c)) {
-      if (!out.empty() && out.back() != ' ') out += ' ';
-    } else {
-      out += static_cast<char>(std::tolower(c));
-    }
-  }
-  if (choice) std::sort(out.begin(), out.end());
-  while (!out.empty() && out.back() == ' ') out.pop_back();
-  return out;
-}
-
 std::string cdata(const std::string& text) {
   std::string out = "<![CDATA[";
   for (size_t at = 0;;) {
@@ -415,10 +398,9 @@ std::string cdata(const std::string& text) {
   return out + "]]>";
 }
 
-std::string mark_data(const std::string& id, double score, bool right, const std::string* answer) {
+std::string mark_data(const std::string& id, double score, const std::string* answer) {
   std::ostringstream xml;
-  xml << "<mark_data id=\"" << id << "\"><score>" << score << "</score><result>" << (right ? 1 : 2)
-      << "</result><teacher_marked>0</teacher_marked>";
+  xml << "<mark_data id=\"" << id << "\"><score>" << score << "</score><result>1</result><teacher_marked>0</teacher_marked>";
   if (answer) xml << "<user_answer>" << cdata(*answer) << "</user_answer>";
   xml << "</mark_data>";
   return xml.str();
@@ -583,7 +565,9 @@ json fetch_assignment(const StudentSession& session, int64_t course_id, const st
   return std::move(*payload);
 }
 
-json draw_correction(const StudentSession& session, int count) {
+json correct_wrong_questions(const StudentSession& session, int count) {
+  // Draws a batch from the 错题本 and hands in the standard answers, the way the PC client's
+  // 错题订正 page submits a fully right batch. The student answers and is marked in realtudy.
   CurlClient client;
   verify(client, session);
   const auto drawn = post(client, session.cookie, std::string(kCorrectionApi) + "draw",
@@ -591,89 +575,56 @@ json draw_correction(const StudentSession& session, int count) {
                           FormContext::StudentDesktop, "抽取天学网错题失败", json::value_t::discarded);
   const auto& data = drawn["data"];
   const auto batch = data.is_object() ? text_field(data, "batchId") : "";
-  if (batch.empty()) return nullptr;  // nothing left to correct
+  if (batch.empty()) return {{"questions", json::array()}};  // nothing left to correct
   const auto paper = text_field(data, "paperData"), answers = text_field(data, "answerData");
-  return {{"batchId", batch}, {"paperData", paper}, {"answerData", answers},
-          {"questions", parse_correction_paper(paper, answers)}};
-}
+  const auto questions = parse_correction_paper(paper, answers);
+  if (questions.empty()) throw UpstreamError(422, "这批错题没有可提交的选择题或填空题");
 
-json submit_correction(const StudentSession& session, const json& drawn, const json& answers, int64_t seconds) {
-  // Marks each answer against the standard one and sends it the way the PC client's 错题订正 page does.
-  std::string marks = "<elements>", given_xml = "<elements>";
-  json rows = json::array(), results = json::array();
+  std::string marks = "<elements>";
+  json rows = json::array(), done = json::array();
   double total = 0;
-  for (const auto& q : drawn["questions"]) {
-    const auto id = q["id"].get<std::string>(), type = q["type"].get<std::string>();
+  for (const auto& q : questions) {
+    const auto id = q["id"].get<std::string>();
+    const auto type = std::stoi(q["type"].get<std::string>());
     if (id.find_first_of("\"<>&") != std::string::npos) continue;
-    const bool choice = type == "1" || type == "2";
-    const auto it = answers.find(id);
-    const auto mine = [&](size_t i) {
-      return it != answers.end() && it->is_array() && i < it->size() && (*it)[i].is_string()
-          ? (*it)[i].get<std::string>() : std::string{};
-    };
+    const bool per_blank = type == 4 || type == 11;
     const double full = q["score"].get<double>();
-    double got = 0;
-    bool all_right = true;
     std::string key_text;
-    json blanks = json::array();
+    for (const auto& key : q["answers"]) key_text += (key_text.empty() ? "" : "；") + key["text"].get<std::string>();
     marks += "<element id=\"" + id + "\">";
-    given_xml += "<element id=\"" + id + "\"><answers>";
-    if (choice) {
-      const auto user = normalized(mine(0), true);
-      key_text = q["answers"][0]["text"].get<std::string>();
-      all_right = !user.empty() && user == normalized(key_text, true);
-      got = all_right ? full : 0;
-      marks += mark_data("1", got, all_right, nullptr);
-      given_xml += user;
-    } else {
-      size_t i = 0;
-      for (const auto& key : q["answers"]) {
-        const auto blank = key["id"].get<std::string>(), user = mine(i++), text = key["text"].get<std::string>();
-        if (blank.find_first_of("\"<>&") != std::string::npos) continue;
-        const bool right = !user.empty() && normalized(user, false) == normalized(text, false);
-        const double score = right ? key["score"].get<double>() : 0;
-        all_right = all_right && right;
-        got += score;
-        key_text += (key_text.empty() ? "" : "；") + text;
-        marks += mark_data(blank, score, right, &user);
-        given_xml += "<answer id=\"" + blank + "\">" + cdata(user) + "</answer>";
-        blanks.push_back({{"elementId", id + "-" + blank}, {"elementType", 2},
-                          {"elementAttr", {{"question_id", id}, {"question_type", std::stoi(type)},
-                                           {"order", std::atoi(blank.c_str())}, {"user_score", score},
-                                           {"user_answer", user}, {"timestamp", 0}, {"answer", text},
-                                           {"score", key["score"]}, {"result", right ? 1 : 2}}}});
-      }
+    if (!per_blank) marks += mark_data("1", full, nullptr);
+    rows.push_back({{"elementId", id}, {"elementType", 1},
+                    {"elementAttr", {{"question_id", id}, {"question_type", type}, {"order", 1},
+                                     {"user_score", full}, {"user_answer", per_blank ? "" : key_text},
+                                     {"answer", ""}, {"score", full}, {"result", 1}, {"timestamp", 0},
+                                     {"record_url", ""}, {"duration", 0}, {"wrongnote_flag", 1}, {"recForm", 1},
+                                     {"comment", ""}, {"comment_ai", ""}, {"pic_url", ""}, {"ocrTids", ""},
+                                     {"tScore", nullptr}}}});
+    for (const auto& key : per_blank ? q["answers"] : json::array()) {
+      const auto blank = key["id"].get<std::string>(), text = key["text"].get<std::string>();
+      if (blank.find_first_of("\"<>&") != std::string::npos) continue;
+      marks += mark_data(blank, key["score"].get<double>(), &text);
+      rows.push_back({{"elementId", id + "-" + blank}, {"elementType", 2},
+                      {"elementAttr", {{"question_id", id}, {"question_type", type},
+                                       {"order", std::atoi(blank.c_str())}, {"user_score", key["score"]},
+                                       {"user_answer", text}, {"timestamp", 0}, {"answer", text},
+                                       {"score", key["score"]}, {"result", 1}}}});
     }
     marks += "</element>";
-    given_xml += "</answers></element>";
-    total += got;
-    rows.push_back({{"elementId", id}, {"elementType", 1},
-                    {"elementAttr", {{"question_id", id}, {"question_type", std::stoi(type)}, {"order", 1},
-                                     {"user_score", got}, {"user_answer", choice ? normalized(mine(0), true) : ""},
-                                     {"answer", ""}, {"score", full}, {"result", all_right ? 1 : 2},
-                                     {"timestamp", 0}, {"record_url", ""}, {"duration", 0}, {"wrongnote_flag", 1},
-                                     {"recForm", 1}, {"comment", ""}, {"comment_ai", ""}, {"pic_url", ""},
-                                     {"ocrTids", ""}, {"tScore", nullptr}}}});
-    for (auto& blank : blanks) rows.push_back(std::move(blank));
-    results.push_back({{"id", id}, {"right", all_right}, {"answer", key_text}});
+    total += full;
+    done.push_back({{"number", q["number"]}, {"name", q["name"]}, {"stem", q["stem"]}, {"answer", key_text}});
   }
-  if (results.empty()) throw UpstreamError(422, "这批错题没有可提交的选择题或填空题");
   marks += "</elements>";
-  given_xml += "</elements>";
 
-  CurlClient client;
-  verify(client, session);
-  const auto batch = drawn["batchId"].get<std::string>();
   const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::system_clock::now().time_since_epoch()).count();
   const json task = {
       {"uid", std::to_string(session.uid)}, {"killStudyTask", 0}, {"batchId", batch}, {"bookId", ""},
       {"studyTaskId", ""}, {"courseId", -1}, {"taskId", ""}, {"chapterId", ""}, {"paperId", ""},
-      {"bookType", nullptr}, {"seconds", std::max<int64_t>(seconds, 1)}, {"percent", 100}, {"score", total},
+      {"bookType", nullptr}, {"seconds", 30 * static_cast<int64_t>(done.size())}, {"percent", 100}, {"score", total},
       {"testId", batch},
-      {"extendParams", {{"batchId", batch}, {"paperDataXml", drawn["paperData"]},
-                        {"answerDataXml", drawn["answerData"]},
-                        {"xmlResult", {{"answerdata", given_xml}, {"markdatao", marks}}}}},
+      {"extendParams", {{"batchId", batch}, {"paperDataXml", paper}, {"answerDataXml", answers},
+                        {"xmlResult", {{"answerdata", answers}, {"markdatao", marks}}}}},
       {"taskNo", 1}, {"qstJson", std::move(rows)}, {"deviceType", ""}, {"clientId", random_hex(16, true)},
       {"studyDate", now}, {"wrongnoteFlag", "PRODUCT"}};
   const auto tasks = json::array({task}).dump();
@@ -686,7 +637,7 @@ json submit_correction(const StudentSession& session, const json& drawn, const j
   const auto status = post(client, session.cookie, std::string(kCorrectionApi) + "status",
                            "batchId=" + client.escape(batch) + "&uid=" + std::to_string(session.uid),
                            FormContext::StudentDesktop, "读取天学网订正结果失败", json::value_t::discarded);
-  return {{"results", std::move(results)},
+  return {{"questions", std::move(done)},
           {"status", status["data"].is_object() ? integer_field(status["data"], "status") : 0}};
 }
 
