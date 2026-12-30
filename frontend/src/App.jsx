@@ -147,16 +147,15 @@ function mediaUrl(value) {
 }
 
 function QuestionMedia({ media }) {
-  const images = Array.isArray(media?.images) ? media.images : [];
-  const audio = Array.isArray(media?.audio) ? media.audio : [];
+  const { images = [], audio = [] } = media ?? {};
   return (
     <>
       {images.map((item, index) => {
-        const src = mediaUrl(item?.url);
+        const src = mediaUrl(item.url);
         return src && <img className="question-image" key={index} src={src} alt={item.alt || '题图'} loading="lazy" />;
       })}
       {audio.map((item, index) => {
-        const src = mediaUrl(item?.url);
+        const src = mediaUrl(item.url);
         return src && <audio className="question-audio" key={index} src={src} controls preload="none"
           aria-label={item.title || '听力音频'} />;
       })}
@@ -174,10 +173,11 @@ function AssignmentDetail({ id, onBack }) {
   const load = useCallback((signal) => api.getReport(id, signal), [id, attempt]);
   const result = useRequest(load);
   const report = result?.data;
-  const sections = (Array.isArray(report?.sections) ? report.sections : []).map((section) => {
-    const questions = Array.isArray(section?.questions) ? section.questions : [];
-    return { ...section, questions: onlyWrong ? questions.filter((question) => question.isWrong) : questions };
-  }).filter((section) => section.questions.length);
+  const all = report?.sections ?? [];
+  const sections = all.map((section) => (
+    { ...section, questions: section.questions.filter((question) => !onlyWrong || question.isWrong) }
+  )).filter((section) => section.questions.length);
+  const count = (wrong) => all.flatMap((section) => section.questions).filter((q) => !wrong || q.isWrong).length;
 
   async function handleDownload(event) {
     event.preventDefault();
@@ -202,7 +202,7 @@ function AssignmentDetail({ id, onBack }) {
           {report && (
             <div className="lg-glass pill">
               <Picker label="筛选作业题目" value={onlyWrong} onChange={setOnlyWrong}
-                items={[{ id: false, name: `全部 ${report.questionCount}` }, { id: true, name: `错题 ${report.wrongCount}` }]} />
+                items={[{ id: false, name: `全部 ${count(false)}` }, { id: true, name: `错题 ${count(true)}` }]} />
               <Menu label={exporting ? '正在导出…' : '导出'} busy={exporting}>
                 {Object.entries(FORMATS).map(([format, name]) => (
                   <a className="ghost" key={format} href={api.reportExportUrl(id, format, onlyWrong)}
@@ -223,7 +223,7 @@ function AssignmentDetail({ id, onBack }) {
             <section className="question-section" key={index}>
               <h2>{section.title || '题目'}</h2>
               {section.questions.map((question, position) => (
-                <article className="question-item" key={question.id}>
+                <article className="question-item" key={position}>
                   <h3>
                     {[question.number, kind(question) !== kind(section.questions[position - 1]) && kind(question)].filter(Boolean).join(' · ')}
                     {(question.isWrong || (question.score != null && question.fullScore != null && question.score !== question.fullScore)) && (
@@ -234,11 +234,9 @@ function AssignmentDetail({ id, onBack }) {
                   </h3>
                   {question.stem && <p className="question-text">{question.stem}</p>}
                   <QuestionMedia media={question.media} />
-                  {Array.isArray(question.options) && question.options.length > 0 && (
+                  {question.options.length > 0 && (
                     <ul className="question-options">{question.options.map((option, optionIndex) => (
-                      <li key={optionIndex}>
-                        {typeof option === 'string' ? option : <>{option?.label && <b>{option.label}</b>}{option?.content}</>}
-                      </li>
+                      <li key={optionIndex}><b>{option.label}</b>{option.content}</li>
                     ))}</ul>
                   )}
                   {(question.answer || question.analysis || question.transcript) && (
@@ -324,7 +322,7 @@ function UserAdmin({ currentId }) {
                   {!user.disabled && (
                     <button className="ghost" disabled={pending}
                       onClick={() => act(user, user.isAdmin ? 'revoke-admin' : 'grant-admin',
-                        user.isAdmin ? '撤销管理员' : '设为管理员', '该账号需要重新登录。')}>
+                        user.isAdmin ? '撤销管理员' : '设为管理员')}>
                       {user.isAdmin ? '撤销管理员' : '设为管理员'}
                     </button>
                   )}

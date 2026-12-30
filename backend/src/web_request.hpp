@@ -11,12 +11,11 @@ namespace up366::collector {
 
 inline constexpr auto kStudentOrigin = "https://student.up366.cn";
 inline constexpr auto kReportOrigin = "https://report1.up366.cn";
-inline constexpr auto kSsoOrigin = "https://sso.up366.cn";
 inline constexpr auto kDesktopUserAgent = "PC-Up366-Student 6.14.3";
 inline constexpr auto kPasswordSalt = "fa&s*l%$k!fq$k!ld@fjlk";
 inline constexpr auto kLoginUtKeyword = "loginEncryptionParameter";
 
-enum class FormContext { StudentWeb, StudentDesktop, ReportWeb };
+enum class FormContext { StudentDesktop, ReportWeb };
 
 struct DesktopAuth {
   std::string client_id;
@@ -53,7 +52,7 @@ inline std::vector<std::string> native_login_headers(std::string_view client_id,
   };
 }
 
-inline std::vector<std::string> form_headers(std::string_view url, FormContext context,
+inline std::vector<std::string> form_headers(FormContext context,
                                              const DesktopAuth* auth = nullptr,
                                              std::string_view request_id = {}) {
   if (context == FormContext::StudentDesktop) {
@@ -83,21 +82,13 @@ inline std::vector<std::string> form_headers(std::string_view url, FormContext c
     return headers;
   }
 
-  const bool student_web = context == FormContext::StudentWeb;
-  const std::string origin = student_web ? kStudentOrigin : kReportOrigin;
-  std::vector<std::string> headers = {
-      student_web ? "Content-Type: application/x-www-form-urlencoded; charset=utf-8"
-                  : "Content-Type: application/x-www-form-urlencoded; charset=UTF-8",
+  return {
+      "Content-Type: application/x-www-form-urlencoded; charset=UTF-8",
       "X-Requested-With: XMLHttpRequest",
-      student_web ? "Accept: */*" : "Accept: application/json, text/plain, */*",
-      "Origin: " + origin,
-      "Referer: " + origin + "/",
+      "Accept: application/json, text/plain, */*",
+      std::string("Origin: ") + kReportOrigin,
+      std::string("Referer: ") + kReportOrigin + "/",
   };
-  if (student_web && (url.starts_with("https://sso.up366.cn/") ||
-                      url.starts_with("https://user-api.up366.cn/"))) {
-    headers.emplace_back("Custom-Agent: student-web-6.12.1");
-  }
-  return headers;
 }
 
 template <class Md5Fn>

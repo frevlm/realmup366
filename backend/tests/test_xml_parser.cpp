@@ -64,6 +64,7 @@ void test_report() {
   const auto& sections = payload->at("sections");
   const auto& listening = sections.at(0).at("questions").at(0);
   require(listening.at("type") == "听力长对话", "inherited group type");
+  require(listening.at("kind") == "listening" && listening.at("kindLabel") == "听力题", "question kind");
   require(listening.at("transcript") == "A: Hello!", "inherited transcript");
   require(listening.at("media").at("audio").at(0).at("url") == "https://example.test/dialogue.mp3", "relative media URL");
   require(listening.at("options").size() == 2 && listening.at("answer") == "A", "options and answer");

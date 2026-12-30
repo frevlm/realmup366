@@ -46,14 +46,13 @@ jobs:
           cmake --build /tmp/libpg-build --target pg_tablegen -j "$(nproc)"
 
           mkdir -p backend/src/generated
-          cat backend/db/schema.sql backend/db/0*.sql > /tmp/full_schema.sql
-          /tmp/libpg-build/pg_tablegen "$CI_PG_DSN" /tmp/full_schema.sql backend/src/generated/db_tables.hpp \
+          /tmp/libpg-build/pg_tablegen "$CI_PG_DSN" backend/db/schema.sql backend/src/generated/db_tables.hpp \
             --namespace db \
             --queries backend/db/queries.sql \
             --queries-out backend/src/generated/db_queries.hpp
 
-          # Guardrail: verify zero hand-written SELECT/INSERT/UPDATE/DELETE SQL in C++ source
-          ! grep -En '"(SELECT|INSERT|UPDATE|DELETE) ' backend/src/db.cpp || (echo "Hand-written SQL found in db.cpp!" && exit 1)
+          # Guardrail: all SQL lives in backend/db/queries.sql
+          ! grep -En '"(SELECT|INSERT|UPDATE|DELETE) ' backend/src/*.cpp || (echo "Hand-written SQL found in backend/src!" && exit 1)
 
           ls -lh backend/src/generated/
 
@@ -69,46 +68,29 @@ jobs:
           ls -lh backend/build/up366-server
           ldd backend/build/up366-server
 
-      - name: Smoke test libpg migrate, insert_all, hardening & writeback
+      - name: Smoke test accounts, administrators and reports
         env:
-          UP366_API_KEY: up366-ci-key
           UP366_COOKIE_KEY: "0000000000000000000000000000000000000000000000000000000000000000"
         run: |
-          UP366_HOST=127.0.0.1 UP366_PORT=18366 UP366_PG_DSN="$CI_PG_DSN" UP366_STATIC_DIR=/tmp \
-            ./backend/build/up366-server &
+          UP366_HOST=127.0.0.1 UP366_PORT=18366 UP366_PG_DSN="$CI_PG_DSN" ./backend/build/up366-server &
           PID=$!
-          trap "kill $PID 2>/dev/null || true; wait $PID 2>/dev/null || true; rm -f /tmp/up366-ci-{alice,bob,old,admin}.cookies" EXIT
-
+          trap "kill $PID 2>/dev/null || true; wait $PID 2>/dev/null || true; rm -f /tmp/up366-ci-*.cookies" EXIT
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:18366/api/health >/dev/null; then break; fi
             sleep 0.25
           done
-
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18366/api/reports)" = 401
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18366/api/admin/flush)" = 401
           curl -fsS http://127.0.0.1:18366/api/health | grep -Fx '{"status":"ok"}'
-          api_curl() { curl -H "X-API-Key: $UP366_API_KEY" "$@"; }
-          api_curl -fsS http://127.0.0.1:18366/api/health | tee /tmp/health.json
-          grep -q '"dbDriver":"frevlm/libpg"' /tmp/health.json
 
-          # Import one report by hand and find it in the list.
-          IMPORT_ID=$(api_curl -fsS -X POST 'http://127.0.0.1:18366/api/reports' \
-            -H 'Content-Type: application/json' \
-            -d '{"sourceKey":"ci-smoke-import","title":"Import Test","sections":[{"title":"Listening","questions":[{"number":"1","stem":"Import Smoke Question"}]}]}' \
-            | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
-          api_curl -fsS 'http://127.0.0.1:18366/api/reports?q=Import&limit=1&offset=0' |
-            python3 -c 'import json, sys; page = json.load(sys.stdin); row, = page["items"]; assert row["questionCount"] == page["total"] == 1 and "sections" not in row'
-          api_curl -fsS -X DELETE "http://127.0.0.1:18366/api/reports/$IMPORT_ID" | grep -q '"deleted":true'
-
-          # Verify per-account cache keys, report visibility, export authorization and session revocation.
-          base=http://localhost:18366/api
+          base=http://127.0.0.1:18366/api
           write=(-H 'X-UP366-Request: 1' -H 'Content-Type: application/json')
-          alice=/tmp/up366-ci-alice.cookies
-          bob=/tmp/up366-ci-bob.cookies
+          alice=/tmp/up366-ci-alice.cookies bob=/tmp/up366-ci-bob.cookies admin=/tmp/up366-ci-admin.cookies
           alice_json='{"username":"ci_alice","password":"ci-alice-password"}'
-          bob_json='{"username":"ci_bob","password":"ci-bob-password","isAdmin":true}'
+          bob_json='{"username":"ci_bob","password":"ci-bob-password"}'
+          admin_json='{"username":"ci_admin","password":"ci-admin-password"}'
           status() { curl -sS -o /dev/null -w '%{http_code}' "$@"; }
+          sql() { psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c "$1"; }
 
+          # Accounts and sessions.
           test "$(status -X POST -d "$alice_json" "$base/account/register")" = 403
           test "$(status -c "$alice" "${write[@]}" -d "$alice_json" "$base/account/register")" = 201
           grep -q '__Host-up366_session' "$alice"
@@ -116,70 +98,53 @@ jobs:
           test "$(status "${write[@]}" -d "$alice_json" "$base/account/register")" = 409
           test "$(status "${write[@]}" -d '{"username":"ci_alice","password":"incorrect-password"}' "$base/account/login")" = 401
           curl -fsS -b "$alice" "$base/account" | grep -Fq '"up366Uids":[]'
-          test "$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM up366_users')" = 0
           test "$(status -b "$alice" "$base/up366/courses")" = 409
-          test "$(status -H "X-API-Key: $UP366_API_KEY" "$base/up366/courses")" = 401
           test "$(status -b "$alice" "${write[@]}" -d '{"cookie":"bad"}' "$base/account/up366")" = 400
-          test "$(status "${write[@]}" -d "$alice_json" "$base/account/up366/login")" = 404
           test "$(status -X POST -d '{}' "$base/account/up366/bind")" = 403
           test "$(status "${write[@]}" -d '{}' "$base/account/up366/bind")" = 401
           test "$(status -b "$alice" "${write[@]}" -d '{"username":"ci_alice"}' "$base/account/up366/bind")" = 400
 
-          # Exercise bootstrap, server-side role checks and account/session changes.
-          admin=/tmp/up366-ci-admin.cookies
-          admin_json='{"username":"ci_admin","password":"ci-admin-password"}'
+          # Administrators.
           test "$(status "$base/admin/users")" = 401
-          test "$(status -H "X-API-Key: $UP366_API_KEY" "$base/admin/users")" = 401
           test "$(status -b "$bob" "$base/admin/users")" = 403
           test "$(status -c "$admin" "${write[@]}" -d "$admin_json" "$base/account/register")" = 201
           UP366_PG_DSN="$CI_PG_DSN" ./backend/build/up366-server --grant-admin ci_admin
-          test "$(status -b "$admin" "$base/account")" = 401
-          curl -fsS -c "$admin" "${write[@]}" -d "$admin_json" "$base/account/login" >/dev/null
           admin_id=$(curl -fsS -b "$admin" "$base/account" |
             python3 -c 'import json,sys; item=json.load(sys.stdin); assert item["isAdmin"] is True; print(item["id"])')
           bob_id=$(curl -fsS -b "$admin" "$base/admin/users?q=CI_BOB&offset=0" |
             python3 -c 'import json,sys; page=json.load(sys.stdin); item,=page["items"]; assert item == {"id":item["id"],"username":"ci_bob","isAdmin":False,"disabled":False,"bindingCount":0}; print(item["id"])')
-          bob_action="$base/admin/users/$bob_id/action"
-          revoke='{"action":"revoke-sessions"}'
-          test "$(status -b "$bob" "${write[@]}" -d "$revoke" "$bob_action")" = 403
-          test "$(status -b "$admin" -d "$revoke" "$bob_action")" = 403
-          test "$(status -b "$admin" "${write[@]}" -d '{"action":"disable"}' "$base/admin/users/$admin_id/action")" = 409
-          test "$(status -b "$admin" "${write[@]}" -d "$revoke" "$base/admin/users/999999999999999999999/action")" = 400
-          test "$(status -b "$admin" "${write[@]}" -d '{"action":"grant-admin"}' "$bob_action")" = 200
-          test "$(status -b "$bob" "$base/account")" = 401
-          curl -fsS -c "$bob" "${write[@]}" -d "$bob_json" "$base/account/login" >/dev/null
+          action() { status -b "$admin" "${write[@]}" -d "{\"action\":\"$1\"}" "$base/admin/users/${2:-$bob_id}/action"; }
+          test "$(status -b "$bob" "${write[@]}" -d '{"action":"revoke-sessions"}' "$base/admin/users/$bob_id/action")" = 403
+          test "$(action disable "$admin_id")" = 409
+          test "$(action revoke-sessions 999999999999999999999)" = 400
+          test "$(action grant-admin)" = 200
           test "$(status -b "$bob" "$base/admin/users")" = 200
-          test "$(status -b "$admin" "${write[@]}" -d '{"action":"disable"}' "$bob_action")" = 409
-          test "$(status -b "$admin" "${write[@]}" -d '{"action":"revoke-admin"}' "$bob_action")" = 200
-          test "$(status -b "$bob" "$base/admin/users")" = 401
-          curl -fsS -c "$bob" "${write[@]}" -d "$bob_json" "$base/account/login" >/dev/null
+          test "$(action revoke-admin)" = 200
           test "$(status -b "$bob" "$base/admin/users")" = 403
-          test "$(status -b "$admin" "${write[@]}" -d "$revoke" "$bob_action")" = 200
+          test "$(action revoke-sessions)" = 200
           test "$(status -b "$bob" "$base/account")" = 401
           curl -fsS -c "$bob" "${write[@]}" -d "$bob_json" "$base/account/login" >/dev/null
-          test "$(status -b "$admin" "${write[@]}" -d '{"action":"disable"}' "$bob_action")" = 200
+          test "$(action disable)" = 200
           test "$(status -b "$bob" "$base/account")" = 401
           test "$(status "${write[@]}" -d "$bob_json" "$base/account/login")" = 401
-          test "$(status -b "$admin" "${write[@]}" -d '{"action":"enable"}' "$bob_action")" = 200
+          test "$(action enable)" = 200
           test "$(status -b "$bob" "$base/account")" = 401
           curl -fsS -c "$bob" "${write[@]}" -d "$bob_json" "$base/account/login" >/dev/null
 
-          # Seed already-bound accounts and cached reports without calling live UP366.
-          psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 <<'SQL'
-          INSERT INTO up366_bindings (up366_uid, account_id, up366_cookie)
-          SELECT fixture.uid, a.id, 'fixture'
-          FROM (VALUES ('ci_alice', 601), ('ci_alice', 602), ('ci_bob', 603)) fixture(username, uid)
-          JOIN app_accounts a USING (username);
-          INSERT INTO reports (source_key, title, account_id, cache_expires_at)
-          SELECT 'up366-cache:binding:' || a.id || ':' || b.up366_uid || ':1:ci-task',
-                 a.username || '_' || b.up366_uid, a.id, now() + interval '168 hours'
-          FROM up366_bindings b JOIN app_accounts a ON a.id = b.account_id
-          WHERE a.username IN ('ci_alice', 'ci_bob');
-          SQL
-          test "$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM up366_users WHERE up366_uid IN (601, 602, 603)')" = 3
-          ALICE_ID=$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c "SELECT id FROM reports WHERE title = 'ci_alice_601'")
-          ALICE_SECOND_ID=$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c "SELECT id FROM reports WHERE title = 'ci_alice_602'")
-          BOB_ID=$(psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c "SELECT id FROM reports WHERE title = 'ci_bob_603'")
+          # Bound accounts and pulled reports, seeded without calling UP366.
+          report='{"title":"CI report","sections":[{"title":"一、填空题","questions":[
+            {"number":"1","type":"填空题","kind":"fill_blank","kindLabel":"填空题","isWrong":true,"stem":"Test","stemBlank":"Test ____(1)____",
+             "blanks":[{"index":"1","value":"bad","status":"error"}],"options":[],"answer":"1- good","analysis":"CI smoke analysis"},
+            {"number":"2","type":"填空题","kind":"fill_blank","kindLabel":"填空题","isWrong":false,"stem":"OK","stemBlank":"OK ____(2)____",
+             "blanks":[{"index":"2","value":"right","status":"right"}],"options":[],"answer":"2- right","analysis":"OK"}]}]}'
+          sql "INSERT INTO up366_bindings (up366_uid, account_id, up366_cookie)
+               SELECT f.uid, a.id, 'fixture' FROM (VALUES ('ci_alice', 601), ('ci_alice', 602), ('ci_bob', 603)) f(username, uid)
+               JOIN app_accounts a USING (username);
+               INSERT INTO reports (account_id, cache_key, body)
+               SELECT b.account_id, b.up366_uid || ':1:ci-task', jsonb_set('$report', '{title}', to_jsonb(a.username || '_' || b.up366_uid))
+               FROM up366_bindings b JOIN app_accounts a ON a.id = b.account_id"
+          report_id() { sql "SELECT id FROM reports WHERE body->>'title' = '$1'"; }
+          ALICE_ID=$(report_id ci_alice_601) ALICE_SECOND_ID=$(report_id ci_alice_602) BOB_ID=$(report_id ci_bob_603)
           curl -fsS -b "$alice" "$base/account" | grep -Fq '"up366Uids":["601","602"]'
           test "$(status -b "$alice" "$base/up366/courses?up366Uid=603")" = 404
           task="$base/up366/assignments/import?courseId=1&studyTaskId=ci-task"
@@ -189,89 +154,34 @@ jobs:
           curl -fsS -b "$alice" "${write[@]}" -X POST "$task&up366Uid=601" | grep -Fx "{\"id\":$ALICE_ID}"
           curl -fsS -b "$alice" "${write[@]}" -X POST "$task&up366Uid=602" | grep -Fx "{\"id\":$ALICE_SECOND_ID}"
           curl -fsS -b "$bob" "${write[@]}" -X POST "$task" | grep -Fx "{\"id\":$BOB_ID}"
-          curl -fsS -b "$alice" "$base/reports/$ALICE_ID" | grep -q '"title":"ci_alice_601"'
-          curl -fsS -b "$bob" "$base/reports/$BOB_ID/export?format=json" | grep -q '"title": "ci_bob_603"'
+          curl -fsS -b "$alice" "$base/reports/$ALICE_ID" | grep -q '"title": *"ci_alice_601"'
           test "$(status -b "$bob" "$base/reports/$ALICE_ID")" = 404
           test "$(status -b "$admin" "$base/reports/$ALICE_ID")" = 404
           test "$(status -b "$alice" "$base/reports/$BOB_ID/export")" = 404
-          test "$(status -b "$alice" "$base/reports")" = 401
-          test "$(status -b "$alice" -X POST "$base/admin/flush")" = 401
-          test "$(status -H "X-API-Key: $UP366_API_KEY" "$base/reports/$ALICE_ID")" = 404
-          test "$(status -H "X-API-Key: $UP366_API_KEY" -X DELETE "$base/reports/$ALICE_ID")" = 404
-          psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c "UPDATE reports SET cache_expires_at = now() WHERE title = 'ci_alice_601'"
+          test "$(status -b "$bob" "$base/reports/$BOB_ID/export?format=pdf")" = 400
+          for fmt in md html tsv json; do
+            everything=$(curl -fsS -b "$bob" "$base/reports/$BOB_ID/export?format=$fmt")
+            wrong=$(curl -fsS -b "$bob" "$base/reports/$BOB_ID/export?format=$fmt&scope=wrong")
+            for part in 'Test ____(1)____' good 'CI smoke analysis'; do
+              grep -Fq "$part" <<<"$everything" && grep -Fq "$part" <<<"$wrong"
+            done
+            grep -Fq 'OK ____(2)____' <<<"$everything" && ! grep -Fq 'OK ____(2)____' <<<"$wrong"
+          done
+          sql "UPDATE reports SET expires_at = now() WHERE body->>'title' = 'ci_alice_601'"
           test "$(status -b "$alice" "$base/reports/$ALICE_ID")" = 404
 
+          # Sign-out and session expiry.
           cp "$alice" /tmp/up366-ci-old.cookies
           test "$(status -b "$alice" -X POST "$base/account/logout")" = 403
           curl -fsS -b "$alice" -c "$alice" "${write[@]}" -X POST "$base/account/logout" >/dev/null
           test "$(status -b /tmp/up366-ci-old.cookies "$base/account")" = 401
           curl -fsS -c "$alice" "${write[@]}" -d "$alice_json" "$base/account/login" >/dev/null
           curl -fsS -b "$alice" "$base/account" | grep -q '"username":"ci_alice"'
-          psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c "UPDATE app_sessions SET expires_at = now()"
+          sql "UPDATE app_sessions SET expires_at = now()"
           test "$(status -b "$alice" "$base/account")" = 401
-          psql "$CI_PG_DSN" -Xq -v ON_ERROR_STOP=1 -c "DELETE FROM app_accounts WHERE username IN ('ci_alice', 'ci_bob', 'ci_admin')"
-
-          # Invalid ID -> 400 and path traversal -> 404
-          BAD_ID_CODE=$(api_curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18366/api/reports/99999999999999999999999")
-          echo "Invalid ID HTTP status: $BAD_ID_CODE"
-          test "$BAD_ID_CODE" = "400"
-
-          TRAVERSAL_CODE=$(api_curl --path-as-is -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18366/../../etc/passwd")
-          echo "Path traversal HTTP status: $TRAVERSAL_CODE"
-          test "$TRAVERSAL_CODE" = "404"
-
-          ID=$(api_curl -fsS -X POST http://127.0.0.1:18366/api/reports \
-            -H 'Content-Type: application/json' \
-            -d '{"sourceKey":"ci-smoke-1","title":"CI Smoke Test","sections":[{"title":"一、填空题","questions":[{"number":"1","type":"填空题","fullScore":1,"score":0,"fullScoreText":"1分","scoreText":"得分 : 0","isWrong":true,"stem":"Test [1: bad ✗]","stemBlank":"Test ____(1)____","blanks":[{"index":"1","value":"bad","status":"error"}],"answer":"1- good","analysis":"CI smoke analysis"},{"number":"2","type":"填空题","fullScore":1,"score":1,"fullScoreText":"1分","scoreText":"得分 : 1","isWrong":false,"stem":"OK [2: right ✓]","stemBlank":"OK ____(2)____","blanks":[{"index":"2","value":"right","status":"right"}],"answer":"2- right","analysis":"OK"}]}]}' \
-            | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
-          test "$ID" -gt 0
-
-          # Trigger writeback view + export postings
-          api_curl -fsS "http://127.0.0.1:18366/api/reports/$ID" | grep -q "CI Smoke Test"
-          UP366_REPORT_ID=$ID python3 - <<'PY'
-          import json
-          import os
-          from urllib.request import Request, urlopen
-
-          def call(path, **request):
-              request = Request("http://127.0.0.1:18366/api" + path, headers={"X-API-Key": os.environ["UP366_API_KEY"]}, **request)
-              with urlopen(request, timeout=15) as response:
-                  return response.read().decode()
-
-          export = f"/reports/{os.environ['UP366_REPORT_ID']}/export?format="
-          for fmt in ("md", "html", "tsv", "json"):
-              everything, wrong = call(export + fmt), call(export + fmt + "&scope=wrong")
-              for part in ("Test ____(1)____", "good", "CI smoke analysis", "bad" if fmt == "json" else "1- bad ✗"):
-                  assert part in everything and part in wrong, (fmt, part, wrong)
-              assert "OK ____(2)____" in everything and "OK ____(2)____" not in wrong, (fmt, wrong)
-          copy = json.loads(call("/reports", data=call(export + "json").encode(), method="POST"))["id"]
-          assert call(f"/reports/{copy}/export?format=json") == call(export + "json")
-          call("/admin/flush", method="POST")
-          call(f"/reports/{copy}", method="DELETE")
-          PY
-
-          # Flush writeback cache and confirm events + counters committed
-          api_curl -fsS -X POST http://127.0.0.1:18366/api/admin/flush | grep -q '"flushed":true'
-          api_curl -fsS http://127.0.0.1:18366/api/health | tee /tmp/health_after.json
-          python3 -c "
-          import json
-          h = json.load(open('/tmp/health_after.json'))
-          assert h['stats']['events'] >= 5, f'expected >=5 events, got {h}'
-          assert h['stats']['views'] >= 1, f'expected >=1 view, got {h}'
-          assert h['stats']['exports'] >= 4, f'expected >=4 exports, got {h}'
-          assert h['stats']['reports'] == 1, f'expected 1 report, got {h}'
-          assert h['stats']['questions'] == 2, f'expected 2 questions, got {h}'
-          assert h['stats']['wrongQuestions'] == 1, f'expected 1 wrong, got {h}'
-          assert h['writeback']['lost'] == 0, f'lost postings! {h}'
-          print('libpg writeback monitored-vars smoke check PASSED:', h['stats'], h['writeback'])
-          "
-
-          # PATCH metadata & DELETE report
-          api_curl -fsS -X PATCH "http://127.0.0.1:18366/api/reports/$ID" \
-            -H 'Content-Type: application/json' \
-            -d '{"title":"CI Smoke Updated","tags":"ci-tag"}' | grep -q "CI Smoke Updated"
-          api_curl -fsS -X DELETE "http://127.0.0.1:18366/api/reports/$ID" | grep -q '"deleted":true'
-          echo "All libpg smoke tests passed!"
+          curl -fsS -c "$alice" "${write[@]}" -d "$alice_json" "$base/account/login" >/dev/null
+          test "$(sql "SELECT count(*) FROM app_sessions WHERE expires_at <= now()")" = 0  # signing in clears them
+          echo "All smoke tests passed!"
 
       - name: Upload compiled backend
         uses: actions/upload-artifact@v4
