@@ -77,6 +77,8 @@ export const api = {
   openAssignment: (up366Uid, courseId, studyTaskId, signal) =>
     request(`/up366/assignments/import?${new URLSearchParams({ up366Uid, courseId, studyTaskId })}`,
       { method: 'POST', signal }),
+  drawCorrection: (uid) => request(`/up366/corrections/draw${bindingQuery(uid)}`, { method: 'POST' }),
+  submitCorrection: (batchId, answers) => post('/up366/corrections/submit', { batchId, answers }),
   reportExportUrl: (id, format, onlyWrong) =>
     `${BASE}/reports/${id}/export?${new URLSearchParams({ format, scope: onlyWrong ? 'wrong' : 'all' })}`,
   download,

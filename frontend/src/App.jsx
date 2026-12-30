@@ -259,6 +259,109 @@ function AssignmentDetail({ id, onBack }) {
   );
 }
 
+// 错题订正：抽 5 道错题，自己作答后交给天学网批改。
+function Corrections({ uid }) {
+  const [batch, setBatch] = useState(null);
+  const [answers, setAnswers] = useState({});
+  const [results, setResults] = useState(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+
+  async function run(action) {
+    setPending(true);
+    setError('');
+    try {
+      await action();
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setPending(false);
+    }
+  }
+  const draw = () => run(async () => {
+    setBatch(await api.drawCorrection(uid));
+    setAnswers({});
+    setResults(null);
+  });
+  const submit = () => {
+    if (!window.confirm('提交后天学网会按你的作答批改，老师能看到这次订正，提交后不能撤回。确定提交？')) return;
+    run(async () => {
+      const { results: marked } = await api.submitCorrection(batch.batchId, answers);
+      setResults(Object.fromEntries(marked.map((item) => [item.id, item])));
+    });
+  };
+  const set = (id, index, value) => setAnswers((current) => {
+    const list = [...(current[id] ?? [])];
+    list[index] = value;
+    return { ...current, [id]: list };
+  });
+  const toggle = (question, label) => {
+    const chosen = answers[question.id]?.[0] ?? '';
+    set(question.id, 0, question.type === '2'
+      ? (chosen.includes(label) ? chosen.replace(label, '') : chosen + label)
+      : label);
+  };
+  const questions = batch?.questions ?? [];
+
+  return (
+    <Page title="错题订正" meta={results
+      ? `订对 ${Object.values(results).filter((item) => item.right).length} / ${questions.length} 道`
+      : '每次抽 5 道选择题或填空题，自己作答后提交'}
+      tools={(
+        <div className="lg-glass pill">
+          <button className="ghost" disabled={pending} onClick={draw}>{batch ? '换一批' : '抽题'}</button>
+          {questions.length > 0 && !results && (
+            <button className="ghost" disabled={pending} onClick={submit}>提交订正</button>
+          )}
+        </div>
+      )}>
+      {error && <p className="assignment-error" role="alert">{error}</p>}
+      {pending && <p className="list-message" role="status">请稍候…</p>}
+      {batch && !questions.length && <p className="list-message">没有可订正的选择题或填空题</p>}
+      {questions.length > 0 && (
+        <div className="sheet">
+          {questions.map((question) => {
+            const result = results?.[question.id];
+            const chosen = answers[question.id]?.[0] ?? '';
+            return (
+              <article className="question-item" key={question.id}>
+                <h3>
+                  {[question.number, question.name].filter(Boolean).join(' · ')}
+                  {result && <span className={result.right ? undefined : 'q-badge'}>{result.right ? '订对了' : '仍有错'}</span>}
+                </h3>
+                {question.stem && <p className="question-text">{question.stem}</p>}
+                {question.options.length > 0 && (
+                  <ul className="question-options">{question.options.map((option) => (
+                    <li key={option.label}><b>{option.label}</b>{option.content}</li>
+                  ))}</ul>
+                )}
+                {question.type === '1' || question.type === '2' ? (
+                  <div className="choices" role="group" aria-label="选择答案">
+                    {question.options.map((option) => (
+                      <button className="ghost" key={option.label} aria-pressed={chosen.includes(option.label)}
+                        disabled={pending || !!results} onClick={() => toggle(question, option.label)}>{option.label}</button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="blanks">
+                    {Array.from({ length: question.blanks }, (_, index) => (
+                      <input className="field-input" key={index} aria-label={`第 ${index + 1} 空`}
+                        placeholder={`第 ${index + 1} 空`} disabled={pending || !!results}
+                        value={answers[question.id]?.[index] ?? ''}
+                        onChange={(event) => set(question.id, index, event.target.value)} />
+                    ))}
+                  </div>
+                )}
+                {result && !result.right && <p className="question-text"><strong>答案</strong>{'\n'}{result.answer}</p>}
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </Page>
+  );
+}
+
 function UserAdmin({ currentId }) {
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
@@ -354,7 +457,7 @@ function Workspace({ account, onAccount, onLogout }) {
   const [selectedUid, setSelectedUid] = useState(null);
   const [courseId, setCourseId] = useState(null);
   const [courseAttempt, setCourseAttempt] = useState(0);
-  const [view, setView] = useState({}); // 默认是作业列表，也可以是 { reportId }、{ binding } 或 { admin }
+  const [view, setView] = useState({}); // 默认是作业列表，也可以是 { reportId }、{ binding }、{ corrections } 或 { admin }
   const [loggingOut, setLoggingOut] = useState(false);
   const [error, setError] = useState('');
   const uid = selectedUid ?? account.up366Uids[0];
@@ -391,6 +494,7 @@ function Workspace({ account, onAccount, onLogout }) {
 
   function content() {
     if (admin) return <UserAdmin currentId={account.id} />;
+    if (view.corrections && uid) return <Corrections key={uid} uid={uid} />;
     if (view.binding) {
       const { uid: target, manual } = view.binding;
       const Form = manual ? BindForm : Up366Form;
@@ -435,6 +539,7 @@ function Workspace({ account, onAccount, onLogout }) {
           {account.up366Uids.map((value) => (
             <button className="ghost" key={value} aria-pressed={value === uid} onClick={() => selectAccount(value)}>天学网 UID {value}</button>
           ))}
+          {uid && <button className="ghost" onClick={() => setView({ corrections: true })}>错题订正</button>}
           {uid && <button className="ghost" onClick={() => setView({ binding: { uid } })}>更新会话</button>}
           <button className="ghost" onClick={() => setView({ binding: {} })}>{uid ? '绑定其他账号' : '绑定天学网账号'}</button>
           <hr />

@@ -32,6 +32,7 @@ FetchContent_MakeAvailable(httplib nlohmann_json)
 find_package(Threads REQUIRED)
 find_package(CURL REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+find_package(ZLIB REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
 
@@ -58,6 +59,7 @@ target_link_libraries(up366-server PRIVATE
   Threads::Threads
   CURL::libcurl
   OpenSSL::Crypto
+  ZLIB::ZLIB
   PkgConfig::SODIUM
 )
 

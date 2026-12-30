@@ -2,7 +2,9 @@
 #include <charconv>
 #include <cstdlib>
 #include <iostream>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 
 #include <pg/migrate.hpp>
 
@@ -143,6 +145,59 @@ int main(int argc, char** argv) {
       pg::conn c(pool);
       send(res, 200, {{"id", db::save_report(c, {.account_id = account.id, .cache_key = key,
                                                    .body = pg::jsonb{report.dump()}}).id}});
+    });
+  });
+
+  // A drawn 错题订正 batch waits here, with its standard answers, until it is submitted once.
+  struct Correction {
+    int64_t account_id, uid;
+    json drawn;
+    std::chrono::steady_clock::time_point drawn_at;
+  };
+  std::mutex corrections_mutex;
+  std::unordered_map<std::string, Correction> corrections;
+
+  svr.Post("/api/up366/corrections/draw", [&](const httplib::Request& req, httplib::Response& res) {
+    if (!up366::account_write_allowed(req)) return send(res, 403, {{"error", "请求来源无效"}});
+    signed_in(req, res, [&](const up366::Account& account) {
+      const auto uid = accounts.binding_uid(account, req);
+      auto drawn = up366::collector::draw_correction(accounts.up366_session(account, uid), 5);
+      if (drawn.is_null()) return send(res, 200, {{"questions", json::array()}});
+      json questions = json::array();
+      for (auto q : drawn["questions"]) {
+        q["blanks"] = q["answers"].size();
+        q.erase("answers");
+        questions.push_back(std::move(q));
+      }
+      const auto batch = drawn["batchId"].get<std::string>();
+      const auto now = std::chrono::steady_clock::now();
+      std::lock_guard lock(corrections_mutex);
+      std::erase_if(corrections, [&](const auto& item) { return now - item.second.drawn_at > std::chrono::hours(2); });
+      corrections[batch] = {account.id, uid, std::move(drawn), now};
+      send(res, 200, {{"batchId", batch}, {"questions", std::move(questions)}});
+    });
+  });
+
+  svr.Post("/api/up366/corrections/submit", [&](const httplib::Request& req, httplib::Response& res) {
+    if (!up366::account_write_allowed(req)) return send(res, 403, {{"error", "请求来源无效"}});
+    signed_in(req, res, [&](const up366::Account& account) {
+      const auto body = json::parse(req.body, nullptr, false);
+      if (!body.is_object() || !body.value("batchId", json()).is_string() || !body.value("answers", json()).is_object())
+        return send(res, 400, {{"error", "无效的订正内容"}});
+      std::optional<Correction> pending;
+      {
+        std::lock_guard lock(corrections_mutex);
+        const auto it = corrections.find(body["batchId"].get<std::string>());
+        if (it != corrections.end() && it->second.account_id == account.id) {
+          pending = std::move(it->second);
+          corrections.erase(it);
+        }
+      }
+      if (!pending) return send(res, 404, {{"error", "这批错题已提交或已过期，请重新抽题"}});
+      const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(
+          std::chrono::steady_clock::now() - pending->drawn_at).count();
+      send(res, 200, up366::collector::submit_correction(accounts.up366_session(account, pending->uid),
+                                                         pending->drawn, body["answers"], seconds));
     });
   });
 

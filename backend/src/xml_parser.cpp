@@ -879,4 +879,36 @@ std::optional<json> parse_report_v2(const json& report_json,
   return payload;
 }
 
+json parse_correction_paper(const std::string& paper_xml, const std::string& answer_xml) {
+  std::unordered_map<std::string, json> keys;
+  for (const auto& el : find_tags(answer_xml, "element")) {
+    const auto inner = child_raw(el.inner, "answers");
+    json list = json::array();
+    for (const auto& an : find_tags(inner, "answer"))
+      list.push_back({{"id", get_attr(an.open_tag, "id")},
+                      {"score", parse_double_opt(get_attr(an.open_tag, "score")).value_or(0)},
+                      {"text", trim(strip_html_text(unwrap_cdata(an.inner)))}});
+    if (list.empty()) list.push_back({{"id", "1"}, {"score", 0}, {"text", trim(strip_html_text(unwrap_cdata(inner)))}});
+    keys[get_attr(el.open_tag, "id")] = std::move(list);
+  }
+  json questions = json::array();
+  for (const auto& el : find_tags(paper_xml, "element")) {
+    const auto id = get_attr(el.open_tag, "id");
+    const auto type = child_text(el.inner, "question_type");
+    const auto key = keys.find(id);
+    if (id.empty() || key == keys.end() || (type != "1" && type != "2" && type != "4" && type != "11")) continue;
+    json options = json::array();
+    for (const auto& on : find_tags(child_raw(el.inner, "options"), "option"))
+      if (auto text = strip_html_text(unwrap_cdata(on.inner)); !text.empty())
+        options.push_back({{"label", get_attr(on.open_tag, "id")}, {"content", std::move(text)}});
+    auto name = child_text(el.inner, "qlib_qst_type_name");
+    questions.push_back({{"id", id}, {"type", type}, {"name", name.empty() ? type_fallback_name(type) : name},
+                         {"number", child_text(el.inner, "question_no")},
+                         {"score", parse_double_opt(child_text(el.inner, "question_score")).value_or(0)},
+                         {"stem", trim(replace_blank_placeholders(strip_html_text(child_text(el.inner, "question_text"))))},
+                         {"options", std::move(options)}, {"answers", key->second}});
+  }
+  return questions;
+}
+
 } // namespace up366::collector
