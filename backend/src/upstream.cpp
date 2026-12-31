@@ -406,6 +406,19 @@ std::string cdata(const std::string& text) {
   return out + "]]>";
 }
 
+// One cookie's value out of a "name=value; name=value" header.
+std::string cookie_value(std::string_view cookie, std::string_view name) {
+  for (size_t at = 0; at < cookie.size();) {
+    const auto end = std::min(cookie.find(';', at), cookie.size());
+    auto part = cookie.substr(at, end - at);
+    part.remove_prefix(std::min(part.find_first_not_of(' '), part.size()));
+    if (part.size() > name.size() && part.starts_with(name) && part[name.size()] == '=')
+      return std::string(part.substr(name.size() + 1));
+    at = end + 1;
+  }
+  return {};
+}
+
 std::string mark_data(const std::string& id, double score, const std::string* answer) {
   std::ostringstream xml;
   xml << "<mark_data id=\"" << id << "\"><score>" << score << "</score><result>1</result><teacher_marked>0</teacher_marked>";
@@ -624,6 +637,9 @@ json correct_wrong_questions(const StudentSession& session, int count) {
   }
   marks += "</elements>";
 
+  // The submit checks the login ticket in u3t, which the SSO cookie CASTGC carries.
+  const DesktopAuth auth{random_hex(16, true), cookie_value(session.cookie, "CASTGC")};
+  if (auth.tgt.empty()) std::cerr << "[up366-server] the bound 天学网 cookie has no CASTGC\n";
   const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::system_clock::now().time_since_epoch()).count();
   const json task = {
@@ -633,14 +649,14 @@ json correct_wrong_questions(const StudentSession& session, int count) {
       {"testId", batch},
       {"extendParams", {{"batchId", batch}, {"paperDataXml", paper}, {"answerDataXml", answers},
                         {"xmlResult", {{"answerdata", answers}, {"markdatao", marks}}}}},
-      {"taskNo", 1}, {"qstJson", std::move(rows)}, {"deviceType", ""}, {"clientId", random_hex(16, true)},
+      {"taskNo", 1}, {"qstJson", std::move(rows)}, {"deviceType", ""}, {"clientId", auth.client_id},
       {"studyDate", now}, {"wrongnoteFlag", "PRODUCT"}};
   const auto tasks = json::array({task}).dump();
   const auto r = md5_hex(std::to_string(now));
   const auto ut = r.substr(0, 10) + md5_hex(md5_hex(tasks) + "submitTaskToken-pc-987654" + r) + r.substr(10);
   post(client, session.cookie, "https://study-api.up366.cn/client/task/score/gzip/submit",
        json{{"tasksJson", tasks}, {"ut", ut}, {"submitType", 11}}.dump(), FormContext::StudentDesktop,
-       "提交天学网订正失败", json::value_t::discarded, nullptr, true);
+       "提交天学网订正失败", json::value_t::discarded, &auth, true);
   // Read the batch back: 1 means still marking, 2 means marked.
   const auto status = post(client, session.cookie, std::string(kCorrectionApi) + "status",
                            "batchId=" + client.escape(batch) + "&uid=" + std::to_string(session.uid),
