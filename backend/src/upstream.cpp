@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <curl/curl.h>
+#include <zlib.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 
@@ -63,6 +64,22 @@ std::string random_hex(size_t byte_count, bool uppercase) {
     out += digits[b >> 4];
     out += digits[b & 0x0f];
   }
+  return out;
+}
+
+std::string gzip(const std::string& in) {
+  z_stream z{};
+  if (deflateInit2(&z, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK)
+    throw std::runtime_error("deflateInit2 failed");
+  std::string out(deflateBound(&z, in.size()), '\0');
+  z.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(in.data()));
+  z.avail_in = static_cast<uInt>(in.size());
+  z.next_out = reinterpret_cast<Bytef*>(out.data());
+  z.avail_out = static_cast<uInt>(out.size());
+  const auto rc = deflate(&z, Z_FINISH);
+  out.resize(z.total_out);
+  deflateEnd(&z);
+  if (rc != Z_STREAM_END) throw std::runtime_error("deflate failed");
   return out;
 }
 
@@ -146,9 +163,16 @@ class CurlClient {
                      const std::string& body,
                      FormContext context,
                      const std::string& cookie,
-                     const DesktopAuth* auth = nullptr) {
+                     const DesktopAuth* auth = nullptr,
+                     bool gzip_json = false) {
     const std::string request_id = auth ? random_hex(16, false) : std::string{};
-    return post_raw(url, body, form_headers(context, auth, request_id), cookie,
+    auto headers = form_headers(context, auth, request_id);
+    if (gzip_json) {
+      // The correction submit takes a gzipped JSON body.
+      headers[0] = "Content-Type: application/json;charset=UTF-8";
+      headers.emplace_back("Content-Encoding: gzip");
+    }
+    return post_raw(url, gzip_json ? gzip(body) : body, headers, cookie,
                     context == FormContext::StudentDesktop, false);
   }
 
@@ -264,14 +288,14 @@ bool is_auth_failure(const HttpResp& resp, const json& j) {
 json post(CurlClient& client, const std::string& cookie, const std::string& url,
           const std::string& form, FormContext context, const std::string& error,
           json::value_t data_type = json::value_t::object,
-          const DesktopAuth* auth = nullptr) {
-  auto response = client.post_form(url, form, context, cookie, auth);
+          const DesktopAuth* auth = nullptr, bool gzip_json = false) {
+  auto response = client.post_form(url, form, context, cookie, auth, gzip_json);
   auto body = json::parse(response.body, nullptr, false);
   if (response.result == CURLE_OK && response.status == 200) {
     const auto ticket = service_ticket(client, cookie, url, context, body, auth);
     if (!ticket.empty()) {
       response = client.post_form(url + (url.find('?') == std::string::npos ? "?" : "&") +
-          "ticket=" + client.escape(ticket), form, context, cookie, auth);
+          "ticket=" + client.escape(ticket), form, context, cookie, auth, gzip_json);
       body = json::parse(response.body, nullptr, false);
     }
   }
@@ -281,7 +305,8 @@ json post(CurlClient& client, const std::string& cookie, const std::string& url,
     throw UpstreamError(429, "天学网请求过于频繁，请稍后重试");
   const auto& result = upstream_result(body);
   if (response.result != CURLE_OK || response.status != 200 || !result.contains("code") ||
-      result["code"] != 0 || !body.contains("data") || body["data"].type() != data_type)
+      result["code"] != 0 || !body.contains("data") ||
+      (data_type != json::value_t::discarded && body["data"].type() != data_type))
     throw UpstreamError(502, error);
   return body;
 }
@@ -357,6 +382,28 @@ json finished(CurlClient& client, const std::string& cookie, int64_t course_id) 
                              FormContext::StudentDesktop, "读取天学网作业列表失败");
   require_list(response["data"], "finishedList");
   return response["data"]["finishedList"];
+}
+
+constexpr auto kCorrectionApi = "https://error-notebook-api.up366.cn/client/personalmistake/correction/";
+
+std::string cdata(const std::string& text) {
+  std::string out = "<![CDATA[";
+  for (size_t at = 0;;) {
+    const auto end = text.find("]]>", at);
+    out += text.substr(at, end == std::string::npos ? end : end - at);
+    if (end == std::string::npos) break;
+    out += "]]]]><![CDATA[>";
+    at = end + 3;
+  }
+  return out + "]]>";
+}
+
+std::string mark_data(const std::string& id, double score, const std::string* answer) {
+  std::ostringstream xml;
+  xml << "<mark_data id=\"" << id << "\"><score>" << score << "</score><result>1</result><teacher_marked>0</teacher_marked>";
+  if (answer) xml << "<user_answer>" << cdata(*answer) << "</user_answer>";
+  xml << "</mark_data>";
+  return xml.str();
 }
 
 bool matches_course(const json& item, const std::string& course) {
@@ -516,6 +563,82 @@ json fetch_assignment(const StudentSession& session, int64_t course_id, const st
       "https://report1.up366.cn/#/report1-html/studytask-student-general-pc?" + query);
   if (!payload) throw UpstreamError(422, "这份作业没有可导入的结构化试卷");
   return std::move(*payload);
+}
+
+json correct_wrong_questions(const StudentSession& session, int count) {
+  // Draws a batch from the 错题本 and hands in the standard answers, the way the PC client's
+  // 错题订正 page submits a fully right batch. The student answers and is marked in realtudy.
+  CurlClient client;
+  verify(client, session);
+  const auto drawn = post(client, session.cookie, std::string(kCorrectionApi) + "draw",
+                          "studentId=" + std::to_string(session.uid) + "&questionCount=" + std::to_string(count),
+                          FormContext::StudentDesktop, "抽取天学网错题失败", json::value_t::discarded);
+  const auto& data = drawn["data"];
+  const auto batch = data.is_object() ? text_field(data, "batchId") : "";
+  if (batch.empty()) return {{"questions", json::array()}};  // nothing left to correct
+  const auto paper = text_field(data, "paperData"), answers = text_field(data, "answerData");
+  const auto questions = parse_correction_paper(paper, answers);
+  if (questions.empty()) throw UpstreamError(422, "这批错题没有可提交的选择题或填空题");
+
+  std::string marks = "<elements>";
+  json rows = json::array(), done = json::array();
+  double total = 0;
+  for (const auto& q : questions) {
+    const auto id = q["id"].get<std::string>();
+    const auto type = std::stoi(q["type"].get<std::string>());
+    if (id.find_first_of("\"<>&") != std::string::npos) continue;
+    const bool per_blank = type == 4 || type == 11;
+    const double full = q["score"].get<double>();
+    std::string key_text;
+    for (const auto& key : q["answers"]) key_text += (key_text.empty() ? "" : "；") + key["text"].get<std::string>();
+    marks += "<element id=\"" + id + "\">";
+    if (!per_blank) marks += mark_data("1", full, nullptr);
+    rows.push_back({{"elementId", id}, {"elementType", 1},
+                    {"elementAttr", {{"question_id", id}, {"question_type", type}, {"order", 1},
+                                     {"user_score", full}, {"user_answer", per_blank ? "" : key_text},
+                                     {"answer", ""}, {"score", full}, {"result", 1}, {"timestamp", 0},
+                                     {"record_url", ""}, {"duration", 0}, {"wrongnote_flag", 1}, {"recForm", 1},
+                                     {"comment", ""}, {"comment_ai", ""}, {"pic_url", ""}, {"ocrTids", ""},
+                                     {"tScore", nullptr}}}});
+    for (const auto& key : per_blank ? q["answers"] : json::array()) {
+      const auto blank = key["id"].get<std::string>(), text = key["text"].get<std::string>();
+      if (blank.find_first_of("\"<>&") != std::string::npos) continue;
+      marks += mark_data(blank, key["score"].get<double>(), &text);
+      rows.push_back({{"elementId", id + "-" + blank}, {"elementType", 2},
+                      {"elementAttr", {{"question_id", id}, {"question_type", type},
+                                       {"order", std::atoi(blank.c_str())}, {"user_score", key["score"]},
+                                       {"user_answer", text}, {"timestamp", 0}, {"answer", text},
+                                       {"score", key["score"]}, {"result", 1}}}});
+    }
+    marks += "</element>";
+    total += full;
+    done.push_back({{"number", q["number"]}, {"name", q["name"]}, {"stem", q["stem"]}, {"answer", key_text}});
+  }
+  marks += "</elements>";
+
+  const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  const json task = {
+      {"uid", std::to_string(session.uid)}, {"killStudyTask", 0}, {"batchId", batch}, {"bookId", ""},
+      {"studyTaskId", ""}, {"courseId", -1}, {"taskId", ""}, {"chapterId", ""}, {"paperId", ""},
+      {"bookType", nullptr}, {"seconds", 30 * static_cast<int64_t>(done.size())}, {"percent", 100}, {"score", total},
+      {"testId", batch},
+      {"extendParams", {{"batchId", batch}, {"paperDataXml", paper}, {"answerDataXml", answers},
+                        {"xmlResult", {{"answerdata", answers}, {"markdatao", marks}}}}},
+      {"taskNo", 1}, {"qstJson", std::move(rows)}, {"deviceType", ""}, {"clientId", random_hex(16, true)},
+      {"studyDate", now}, {"wrongnoteFlag", "PRODUCT"}};
+  const auto tasks = json::array({task}).dump();
+  const auto r = md5_hex(std::to_string(now));
+  const auto ut = r.substr(0, 10) + md5_hex(md5_hex(tasks) + "submitTaskToken-pc-987654" + r) + r.substr(10);
+  post(client, session.cookie, "https://study-api.up366.cn/client/task/score/gzip/submit",
+       json{{"tasksJson", tasks}, {"ut", ut}, {"submitType", 11}}.dump(), FormContext::StudentDesktop,
+       "提交天学网订正失败", json::value_t::discarded, nullptr, true);
+  // Read the batch back: 1 means still marking, 2 means marked.
+  const auto status = post(client, session.cookie, std::string(kCorrectionApi) + "status",
+                           "batchId=" + client.escape(batch) + "&uid=" + std::to_string(session.uid),
+                           FormContext::StudentDesktop, "读取天学网订正结果失败", json::value_t::discarded);
+  return {{"questions", std::move(done)},
+          {"status", status["data"].is_object() ? integer_field(status["data"], "status") : 0}};
 }
 
 } // namespace up366::collector

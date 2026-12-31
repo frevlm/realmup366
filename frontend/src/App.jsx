@@ -259,6 +259,46 @@ function AssignmentDetail({ id, onBack }) {
   );
 }
 
+// 错题订正：作答和判题在 realtudy，这里每次给天学网错题本的 5 道题交上标准答案。
+function Corrections({ uid }) {
+  const [done, setDone] = useState(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+
+  async function correct() {
+    if (!window.confirm('将从天学网错题本抽 5 道选择题或填空题，交上标准答案，老师能看到这次订正，提交后不能撤回。确定订正？')) return;
+    setPending(true);
+    setError('');
+    try {
+      setDone((await api.correctWrongQuestions(uid)).questions);
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Page title="错题订正" meta={done ? `已订正 ${done.length} 道` : '每次给错题本的 5 道选择题或填空题交上标准答案'}
+      tools={<div className="lg-glass pill"><button className="ghost" disabled={pending} onClick={correct}>订正 5 道</button></div>}>
+      {error && <p className="assignment-error" role="alert">{error}</p>}
+      {pending && <p className="list-message" role="status">正在订正…</p>}
+      {done && !done.length && <p className="list-message">错题本里没有要订正的题</p>}
+      {done?.length > 0 && (
+        <div className="sheet">
+          {done.map((question, index) => (
+            <article className="question-item" key={index}>
+              <h3>{[question.number, question.name].filter(Boolean).join(' · ')}</h3>
+              {question.stem && <p className="question-text">{question.stem}</p>}
+              <p className="question-text"><strong>答案</strong>{'\n'}{question.answer}</p>
+            </article>
+          ))}
+        </div>
+      )}
+    </Page>
+  );
+}
+
 function UserAdmin({ currentId }) {
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
@@ -354,7 +394,7 @@ function Workspace({ account, onAccount, onLogout }) {
   const [selectedUid, setSelectedUid] = useState(null);
   const [courseId, setCourseId] = useState(null);
   const [courseAttempt, setCourseAttempt] = useState(0);
-  const [view, setView] = useState({}); // 默认是作业列表，也可以是 { reportId }、{ binding } 或 { admin }
+  const [view, setView] = useState({}); // 默认是作业列表，也可以是 { reportId }、{ binding }、{ corrections } 或 { admin }
   const [loggingOut, setLoggingOut] = useState(false);
   const [error, setError] = useState('');
   const uid = selectedUid ?? account.up366Uids[0];
@@ -391,6 +431,7 @@ function Workspace({ account, onAccount, onLogout }) {
 
   function content() {
     if (admin) return <UserAdmin currentId={account.id} />;
+    if (view.corrections && uid) return <Corrections key={uid} uid={uid} />;
     if (view.binding) {
       const { uid: target, manual } = view.binding;
       const Form = manual ? BindForm : Up366Form;
@@ -435,6 +476,7 @@ function Workspace({ account, onAccount, onLogout }) {
           {account.up366Uids.map((value) => (
             <button className="ghost" key={value} aria-pressed={value === uid} onClick={() => selectAccount(value)}>天学网 UID {value}</button>
           ))}
+          {uid && <button className="ghost" onClick={() => setView({ corrections: true })}>错题订正</button>}
           {uid && <button className="ghost" onClick={() => setView({ binding: { uid } })}>更新会话</button>}
           <button className="ghost" onClick={() => setView({ binding: {} })}>{uid ? '绑定其他账号' : '绑定天学网账号'}</button>
           <hr />

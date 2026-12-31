@@ -146,6 +146,14 @@ int main(int argc, char** argv) {
     });
   });
 
+  svr.Post("/api/up366/corrections", [&](const httplib::Request& req, httplib::Response& res) {
+    if (!up366::account_write_allowed(req)) return send(res, 403, {{"error", "请求来源无效"}});
+    signed_in(req, res, [&](const up366::Account& account) {
+      send(res, 200, up366::collector::correct_wrong_questions(
+                         accounts.up366_session(account, accounts.binding_uid(account, req)), 5));
+    });
+  });
+
   const auto report_body = [&](const httplib::Request& req, const up366::Account& account) {
     const auto id = parse_int<int64_t>(req.matches[1].str());
     pg::conn c(pool);
