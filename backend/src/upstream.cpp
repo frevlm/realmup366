@@ -4,6 +4,7 @@
 #include <cctype>
 #include <chrono>
 #include <iomanip>
+#include <iostream>
 #include <memory>
 #include <sstream>
 #include <string_view>
@@ -312,6 +313,7 @@ json post(CurlClient& client, const std::string& cookie, const std::string& url,
                                               : "HTTP " + std::to_string(response.status);
     if (result.contains("code")) detail += "，代码 " + result["code"].dump();
     if (const auto msg = text_field(result, "msg"); !msg.empty()) detail += "：" + msg;
+    std::cerr << "[up366-server] " << url << " -> " << detail << ": " << response.body.substr(0, 300) << '\n';
     throw UpstreamError(502, error + "（" + detail + "）");
   }
   return body;
