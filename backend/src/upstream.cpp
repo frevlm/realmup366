@@ -167,10 +167,13 @@ class CurlClient {
                      const DesktopAuth* auth = nullptr,
                      bool gzip_json = false) {
     const std::string request_id = auth ? random_hex(16, false) : std::string{};
-    auto headers = form_headers(context, auth, request_id);
+    // The PC client sends the correction submit itself, not from its embedded page: with its own
+    // headers (x-requested-with: PC, as the "-pc-" ut key suggests) and a gzipped JSON body.
+    auto headers = gzip_json && auth ? native_login_headers(auth->client_id, request_id, auth->tgt)
+                                     : form_headers(context, auth, request_id);
     if (gzip_json) {
-      // The correction submit takes a gzipped JSON body.
-      headers[0] = "Content-Type: application/json;charset=UTF-8";
+      for (auto& header : headers)
+        if (header.starts_with("Content-Type:")) header = "Content-Type: application/json;charset=UTF-8";
       headers.emplace_back("Content-Encoding: gzip");
     }
     return post_raw(url, gzip_json ? gzip(body) : body, headers, cookie,
@@ -639,7 +642,7 @@ json correct_wrong_questions(const StudentSession& session, int count) {
 
   // The submit checks the login ticket in u3t, which the SSO cookie CASTGC carries.
   const DesktopAuth auth{random_hex(16, true), cookie_value(session.cookie, "CASTGC")};
-  if (auth.tgt.empty()) std::cerr << "[up366-server] the bound 天学网 cookie has no CASTGC\n";
+  std::cerr << "[up366-server] 错题订正 u3t from CASTGC: " << auth.tgt.size() << " characters\n";
   const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::system_clock::now().time_since_epoch()).count();
   const json task = {
