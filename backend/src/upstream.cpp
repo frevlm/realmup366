@@ -4,6 +4,7 @@
 #include <cctype>
 #include <chrono>
 #include <iomanip>
+#include <iostream>
 #include <memory>
 #include <sstream>
 #include <string_view>
@@ -304,10 +305,17 @@ json post(CurlClient& client, const std::string& cookie, const std::string& url,
   if (response.status == 429)
     throw UpstreamError(429, "天学网请求过于频繁，请稍后重试");
   const auto& result = upstream_result(body);
-  if (response.result != CURLE_OK || response.status != 200 || !result.contains("code") ||
-      result["code"] != 0 || !body.contains("data") ||
-      (data_type != json::value_t::discarded && body["data"].type() != data_type))
-    throw UpstreamError(502, error);
+  // `discarded` takes any data, or none.
+  if (response.result != CURLE_OK || response.status != 200 || !result.contains("code") || result["code"] != 0 ||
+      (data_type != json::value_t::discarded && (!body.contains("data") || body["data"].type() != data_type))) {
+    // Say what 天学网 answered, so a failure can be told apart from the next one.
+    auto detail = response.result != CURLE_OK ? std::string(curl_easy_strerror(response.result))
+                                              : "HTTP " + std::to_string(response.status);
+    if (result.contains("code")) detail += "，代码 " + result["code"].dump();
+    if (const auto msg = text_field(result, "msg"); !msg.empty()) detail += "：" + msg;
+    std::cerr << "[up366-server] " << url << " -> " << detail << ": " << response.body.substr(0, 300) << '\n';
+    throw UpstreamError(502, error + "（" + detail + "）");
+  }
   return body;
 }
 
@@ -573,7 +581,7 @@ json correct_wrong_questions(const StudentSession& session, int count) {
   const auto drawn = post(client, session.cookie, std::string(kCorrectionApi) + "draw",
                           "studentId=" + std::to_string(session.uid) + "&questionCount=" + std::to_string(count),
                           FormContext::StudentDesktop, "抽取天学网错题失败", json::value_t::discarded);
-  const auto& data = drawn["data"];
+  const auto& data = drawn.value("data", json());
   const auto batch = data.is_object() ? text_field(data, "batchId") : "";
   if (batch.empty()) return {{"questions", json::array()}};  // nothing left to correct
   const auto paper = text_field(data, "paperData"), answers = text_field(data, "answerData");
@@ -638,7 +646,7 @@ json correct_wrong_questions(const StudentSession& session, int count) {
                            "batchId=" + client.escape(batch) + "&uid=" + std::to_string(session.uid),
                            FormContext::StudentDesktop, "读取天学网订正结果失败", json::value_t::discarded);
   return {{"questions", std::move(done)},
-          {"status", status["data"].is_object() ? integer_field(status["data"], "status") : 0}};
+          {"status", status.value("data", json()).is_object() ? integer_field(status["data"], "status") : 0}};
 }
 
 } // namespace up366::collector
