@@ -589,20 +589,55 @@ json fetch_assignment(const StudentSession& session, int64_t course_id, const st
   return std::move(*payload);
 }
 
-json correct_wrong_questions(const StudentSession& session, int count) {
-  // Draws a batch from the 错题本 and hands in the standard answers, the way the PC client's
-  // 错题订正 page submits a fully right batch. The student answers and is marked in realtudy.
-  CurlClient client;
+namespace {
+
+// Draws a 错题订正 batch: `count` wrong questions, or the one `question_id` names.
+// Drawing only reserves a batch on 天学网; nothing changes until it is submitted.
+json draw(CurlClient& client, const StudentSession& session, int count, const std::string& question_id = {}) {
   verify(client, session);
-  const auto drawn = post(client, session.cookie, std::string(kCorrectionApi) + "draw",
-                          "studentId=" + std::to_string(session.uid) + "&questionCount=" + std::to_string(count),
+  auto form = "studentId=" + std::to_string(session.uid) + "&questionCount=" + std::to_string(count);
+  if (!question_id.empty()) form += "&questionIdList=" + client.escape(json::array({question_id}).dump());
+  const auto drawn = post(client, session.cookie, std::string(kCorrectionApi) + "draw", form,
                           FormContext::StudentDesktop, "抽取天学网错题失败", json::value_t::discarded);
   const auto& data = drawn.value("data", json());
   const auto batch = data.is_object() ? text_field(data, "batchId") : "";
-  if (batch.empty()) return {{"questions", json::array()}};  // nothing left to correct
+  if (batch.empty()) return nullptr;  // nothing left to correct
   const auto paper = text_field(data, "paperData"), answers = text_field(data, "answerData");
-  const auto questions = parse_correction_paper(paper, answers);
+  return {{"batchId", batch}, {"paper", paper}, {"answers", answers},
+          {"questions", parse_correction_paper(paper, answers)}};
+}
+
+json answer_text(const json& q) {
+  std::string text;
+  for (const auto& key : q["answers"]) text += (text.empty() ? "" : "；") + key["text"].get<std::string>();
+  return text;
+}
+
+} // namespace
+
+json list_wrong_questions(const StudentSession& session) {
+  CurlClient client;
+  const auto drawn = draw(client, session, 200);
+  json items = json::array();
+  for (const auto& q : drawn.is_null() ? json::array() : drawn["questions"])
+    items.push_back({{"id", q["id"]}, {"number", q["number"]}, {"name", q["name"]}, {"stem", q["stem"]},
+                     {"answer", answer_text(q)}});
+  return {{"items", std::move(items)}};
+}
+
+json correct_wrong_questions(const StudentSession& session, int count, const std::string& question_id) {
+  // Hands in the standard answers of a drawn batch, the way the PC client's 错题订正 page submits
+  // a fully right batch. The student answers and is marked in realtudy.
+  CurlClient client;
+  const auto drawn = draw(client, session, count, question_id);
+  if (drawn.is_null()) return {{"questions", json::array()}};
+  const auto& questions = drawn["questions"];
   if (questions.empty()) throw UpstreamError(422, "这批错题没有可提交的选择题或填空题");
+  if (!question_id.empty() && std::none_of(questions.begin(), questions.end(),
+                                           [&](const json& q) { return q["id"] == question_id; }))
+    throw UpstreamError(409, "天学网没有抽到这道题，没有提交");
+  const auto batch = drawn["batchId"].get<std::string>();
+  const auto paper = drawn["paper"].get<std::string>(), answers = drawn["answers"].get<std::string>();
 
   std::string marks = "<elements>";
   json rows = json::array(), done = json::array();
@@ -613,8 +648,7 @@ json correct_wrong_questions(const StudentSession& session, int count) {
     if (id.find_first_of("\"<>&") != std::string::npos) continue;
     const bool per_blank = type == 4 || type == 11;
     const double full = q["score"].get<double>();
-    std::string key_text;
-    for (const auto& key : q["answers"]) key_text += (key_text.empty() ? "" : "；") + key["text"].get<std::string>();
+    const auto key_text = answer_text(q).get<std::string>();
     marks += "<element id=\"" + id + "\">";
     if (!per_blank) marks += mark_data("1", full, nullptr);
     rows.push_back({{"elementId", id}, {"elementType", 1},
@@ -636,7 +670,7 @@ json correct_wrong_questions(const StudentSession& session, int count) {
     }
     marks += "</element>";
     total += full;
-    done.push_back({{"number", q["number"]}, {"name", q["name"]}, {"stem", q["stem"]}, {"answer", key_text}});
+    done.push_back({{"id", id}, {"number", q["number"]}, {"name", q["name"]}, {"stem", q["stem"]}, {"answer", key_text}});
   }
   marks += "</elements>";
 

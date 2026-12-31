@@ -108,6 +108,7 @@ code { font-size: var(--size-small); }
 .question-item { margin-top: var(--space-8); overflow-wrap: anywhere; }
 .question-item + .question-item { margin-top: calc(var(--space-16) + var(--pad)); }
 .question-item h3 { display: flex; align-items: center; gap: var(--space-3); font-size: var(--size-small); line-height: 20px; font-weight: 400; color: var(--text-3); }
+.question-item h3 .ghost { margin-left: auto; }
 .q-badge { padding: 0 var(--space-2); border-radius: var(--radius-pill); background: color-mix(in srgb, var(--danger) 8%, transparent); color: var(--danger); font-size: var(--size-small); font-weight: 600; }
 .question-text { max-width: 40em; white-space: pre-wrap; text-wrap: pretty; margin-top: var(--space-4); line-height: 28px; }
 .question-image, .question-audio { display: block; max-width: 100%; height: auto; margin-top: var(--space-6); }

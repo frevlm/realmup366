@@ -146,11 +146,21 @@ int main(int argc, char** argv) {
     });
   });
 
+  svr.Get("/api/up366/wrong-questions", [&](const httplib::Request& req, httplib::Response& res) {
+    signed_in(req, res, [&](const up366::Account& account) {
+      send(res, 200, up366::collector::list_wrong_questions(accounts.up366_session(account, accounts.binding_uid(account, req))));
+    });
+  });
+
+  // Corrects five wrong questions, or the one questionId names.
   svr.Post("/api/up366/corrections", [&](const httplib::Request& req, httplib::Response& res) {
     if (!up366::account_write_allowed(req)) return send(res, 403, {{"error", "请求来源无效"}});
     signed_in(req, res, [&](const up366::Account& account) {
+      const auto id = req.get_param_value("questionId");
+      if (id.size() > 64 || id.find_first_of("\"<>&") != std::string::npos)
+        return send(res, 400, {{"error", "无效的题目编号"}});
       send(res, 200, up366::collector::correct_wrong_questions(
-                         accounts.up366_session(account, accounts.binding_uid(account, req)), 5));
+                         accounts.up366_session(account, accounts.binding_uid(account, req)), id.empty() ? 5 : 1, id));
     });
   });
 

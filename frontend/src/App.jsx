@@ -259,38 +259,60 @@ function AssignmentDetail({ id, onBack }) {
   );
 }
 
-// 错题订正：作答和判题在 realtudy，这里每次给天学网错题本的 5 道题交上标准答案。
+// 错题本：作答和判题在 realtudy，这里列出天学网错题本里的选择题和填空题，逐题或 5 道一批交上标准答案。
 function Corrections({ uid }) {
-  const [done, setDone] = useState(null);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const [cleared, setCleared] = useState([]);
+  const [pending, setPending] = useState(null);
+  const [message, setMessage] = useState(null);
+  const load = useCallback((signal) => api.listWrongQuestions(uid, signal), [uid, attempt]);
+  const result = useRequest(load);
+  const items = (result?.data?.items ?? []).filter((item) => !cleared.includes(item.id));
 
-  async function correct() {
-    if (!window.confirm('将从天学网错题本抽 5 道选择题或填空题，交上标准答案，老师能看到这次订正，提交后不能撤回。确定订正？')) return;
-    setPending(true);
-    setError('');
+  async function correct(question) {
+    const what = question ? `第 ${question.number || '?'} 题` : '5 道错题';
+    if (!window.confirm(`给${what}交上标准答案？老师能看到这次订正，提交后不能撤回。`)) return;
+    setPending(question?.id ?? 'batch');
+    setMessage(null);
     try {
-      setDone((await api.correctWrongQuestions(uid)).questions);
+      const { questions } = await api.correctWrongQuestions(uid, question?.id);
+      setCleared((ids) => [...ids, ...questions.map((item) => item.id)]);
+      setMessage({ text: questions.length ? `已订正 ${questions.length} 道` : '错题本里没有要订正的题' });
     } catch (failure) {
-      setError(failure.message);
+      setMessage({ text: failure.message, error: true });
     } finally {
-      setPending(false);
+      setPending(null);
     }
   }
 
   return (
-    <Page title="错题订正" meta={done ? `已订正 ${done.length} 道` : '每次给错题本的 5 道选择题或填空题交上标准答案'}
-      tools={<div className="lg-glass pill"><button className="ghost" disabled={pending} onClick={correct}>订正 5 道</button></div>}>
-      {error && <p className="assignment-error" role="alert">{error}</p>}
-      {pending && <p className="list-message" role="status">正在订正…</p>}
-      {done && !done.length && <p className="list-message">错题本里没有要订正的题</p>}
-      {done?.length > 0 && (
+    <Page title="错题本" meta={result?.data && `${items.length} 道可订正的选择题和填空题`}
+      tools={(
+        <div className="lg-glass pill">
+          <IconButton icon="refresh" label="刷新" disabled={pending !== null}
+            onClick={() => { setCleared([]); setAttempt((value) => value + 1); }} />
+          <button className="ghost" disabled={pending !== null || !items.length} onClick={() => correct()}>订正 5 道</button>
+        </div>
+      )}>
+      {message && <p className={message.error ? 'assignment-error' : 'page-meta'}
+        role={message.error ? 'alert' : 'status'}>{message.text}</p>}
+      {!result && <p className="list-message" role="status">正在读取错题本…</p>}
+      {result?.error && <Failure message={result.error} onRetry={() => setAttempt((value) => value + 1)} />}
+      {result?.data && !items.length && <p className="list-message">错题本里没有可订正的选择题或填空题</p>}
+      {items.length > 0 && (
         <div className="sheet">
-          {done.map((question, index) => (
-            <article className="question-item" key={index}>
-              <h3>{[question.number, question.name].filter(Boolean).join(' · ')}</h3>
+          {items.map((question) => (
+            <article className="question-item" key={question.id}>
+              <h3>
+                {[question.number, question.name].filter(Boolean).join(' · ')}
+                <button className="ghost" disabled={pending !== null} aria-busy={pending === question.id}
+                  onClick={() => correct(question)}>{pending === question.id ? '正在订正…' : '订正'}</button>
+              </h3>
               {question.stem && <p className="question-text">{question.stem}</p>}
-              <p className="question-text"><strong>答案</strong>{'\n'}{question.answer}</p>
+              <details>
+                <summary>查看答案</summary>
+                <div className="answer"><p className="question-text">{question.answer}</p></div>
+              </details>
             </article>
           ))}
         </div>
@@ -476,7 +498,7 @@ function Workspace({ account, onAccount, onLogout }) {
           {account.up366Uids.map((value) => (
             <button className="ghost" key={value} aria-pressed={value === uid} onClick={() => selectAccount(value)}>天学网 UID {value}</button>
           ))}
-          {uid && <button className="ghost" onClick={() => setView({ corrections: true })}>错题订正</button>}
+          {uid && <button className="ghost" onClick={() => setView({ corrections: true })}>错题本</button>}
           {uid && <button className="ghost" onClick={() => setView({ binding: { uid } })}>更新会话</button>}
           <button className="ghost" onClick={() => setView({ binding: {} })}>{uid ? '绑定其他账号' : '绑定天学网账号'}</button>
           <hr />
