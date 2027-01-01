@@ -259,7 +259,7 @@ function AssignmentDetail({ id, onBack }) {
   );
 }
 
-// 错题本：作答和判题在 realtudy，这里列出天学网错题本里的选择题和填空题，逐题或 5 道一批交上标准答案。
+// 错题本：作答和判题在 realtudy，这里列出天学网错题本里的选择题和填空题，逐题交上标准答案。
 function Corrections({ uid }) {
   const [attempt, setAttempt] = useState(0);
   const [cleared, setCleared] = useState([]);
@@ -270,14 +270,13 @@ function Corrections({ uid }) {
   const items = (result?.data?.items ?? []).filter((item) => !cleared.includes(item.id));
 
   async function correct(question) {
-    const what = question ? `第 ${question.number || '?'} 题` : '5 道错题';
-    if (!window.confirm(`给${what}交上标准答案？老师能看到这次订正，提交后不能撤回。`)) return;
-    setPending(question?.id ?? 'batch');
+    if (!window.confirm(`给第 ${question.number || '?'} 题交上标准答案？老师能看到这次订正，提交后不能撤回。`)) return;
+    setPending(question.id);
     setMessage(null);
     try {
-      const { questions } = await api.correctWrongQuestions(uid, question?.id);
+      const { questions } = await api.correctWrongQuestion(uid, question.id);
       setCleared((ids) => [...ids, ...questions.map((item) => item.id)]);
-      setMessage({ text: questions.length ? `已订正 ${questions.length} 道` : '错题本里没有要订正的题' });
+      setMessage({ text: `已订正 ${questions.length} 道` });
     } catch (failure) {
       setMessage({ text: failure.message, error: true });
     } finally {
@@ -291,7 +290,6 @@ function Corrections({ uid }) {
         <div className="lg-glass pill">
           <IconButton icon="refresh" label="刷新" disabled={pending !== null}
             onClick={() => { setCleared([]); setAttempt((value) => value + 1); }} />
-          <button className="ghost" disabled={pending !== null || !items.length} onClick={() => correct()}>订正 5 道</button>
         </div>
       )}>
       {message && <p className={message.error ? 'assignment-error' : 'page-meta'}

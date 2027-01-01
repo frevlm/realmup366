@@ -78,8 +78,8 @@ export const api = {
     request(`/up366/assignments/import?${new URLSearchParams({ up366Uid, courseId, studyTaskId })}`,
       { method: 'POST', signal }),
   listWrongQuestions: (uid, signal) => request(`/up366/wrong-questions${bindingQuery(uid)}`, { signal }),
-  correctWrongQuestions: (uid, questionId) => request(`/up366/corrections?${new URLSearchParams({
-    ...(uid ? { up366Uid: uid } : {}), ...(questionId ? { questionId } : {}) })}`, { method: 'POST' }),
+  correctWrongQuestion: (uid, questionId) =>
+    request(`/up366/corrections?${new URLSearchParams({ ...(uid ? { up366Uid: uid } : {}), questionId })}`, { method: 'POST' }),
   reportExportUrl: (id, format, onlyWrong) =>
     `${BASE}/reports/${id}/export?${new URLSearchParams({ format, scope: onlyWrong ? 'wrong' : 'all' })}`,
   download,

@@ -31,8 +31,8 @@ nlohmann::json list_courses(const StudentSession& session);
 nlohmann::json list_assignments(const StudentSession& session, int64_t course_id, int limit, int offset);
 nlohmann::json fetch_assignment(const StudentSession& session, int64_t course_id, const std::string& task_id);
 // 错题本: lists the wrong choice and fill-in questions with their standard answers, and hands in
-// the standard answers of `count` of them, or of the one `question_id` names.
+// the standard answer of the one `question_id` names.
 nlohmann::json list_wrong_questions(const StudentSession& session);
-nlohmann::json correct_wrong_questions(const StudentSession& session, int count, const std::string& question_id = {});
+nlohmann::json correct_wrong_question(const StudentSession& session, const std::string& question_id);
 
 } // namespace up366::collector

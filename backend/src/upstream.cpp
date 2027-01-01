@@ -625,16 +625,13 @@ json list_wrong_questions(const StudentSession& session) {
   return {{"items", std::move(items)}};
 }
 
-json correct_wrong_questions(const StudentSession& session, int count, const std::string& question_id) {
-  // Hands in the standard answers of a drawn batch, the way the PC client's 错题订正 page submits
-  // a fully right batch. The student answers and is marked in realtudy.
+json correct_wrong_question(const StudentSession& session, const std::string& question_id) {
+  // Draws that one question and hands in its standard answer, the way the PC client's 错题订正 page
+  // submits a fully right batch. The student answers and is marked in realtudy.
   CurlClient client;
-  const auto drawn = draw(client, session, count, question_id);
-  if (drawn.is_null()) return {{"questions", json::array()}};
-  const auto& questions = drawn["questions"];
-  if (questions.empty()) throw UpstreamError(422, "这批错题没有可提交的选择题或填空题");
-  if (!question_id.empty() && std::none_of(questions.begin(), questions.end(),
-                                           [&](const json& q) { return q["id"] == question_id; }))
+  const auto drawn = draw(client, session, 1, question_id);
+  const auto& questions = drawn.is_null() ? json::array() : drawn["questions"];
+  if (std::none_of(questions.begin(), questions.end(), [&](const json& q) { return q["id"] == question_id; }))
     throw UpstreamError(409, "天学网没有抽到这道题，没有提交");
   const auto batch = drawn["batchId"].get<std::string>();
   const auto paper = drawn["paper"].get<std::string>(), answers = drawn["answers"].get<std::string>();
