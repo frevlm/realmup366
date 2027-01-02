@@ -8,7 +8,7 @@
 - **按需拉取**：后端通过 libcurl 查询已完成作业和拉取所选作业详情
 
 ## 数据库
-- **`backend/db/schema.sql`** 是完整的表结构，启动时由 `pg::migrate` 执行一次（advisory lock 与 SHA-256 记账于 `libpg.migrations`）。它既能建新库，也能把旧版本的库整理成同样的结构。
+- **`backend/db/schema.sql`** 是基础表结构，启动时由 `pg::migrate` 执行一次（advisory lock 与 SHA-256 记账于 `libpg.migrations`）。它既能建新库，也能把旧版本的库整理成同样的结构。之后的改动按编号放在 `backend/db/0012_*.sql` 这样的文件里，已上线的文件不再修改。
 - **`backend/db/queries.sql`** 放全部 SQL。CI 用 `pg_tablegen` 针对真实 PostgreSQL 18 生成带类型的 `db::` 函数，服务端直接调用，C++ 里不手写 SQL。
 - 一份拉取的作业是 `reports` 表里的一行 JSON，按本站账号保存 7 天。
 
@@ -36,13 +36,17 @@ deploy/
 
 ## 登录与绑定
 
-本站账号可独立注册和登录。需要拉取天学网作业时，从作业中心选择「绑定天学网账号」，使用天学网学生账号和密码（通过 Windows 客户端协议登录）绑定，也可以使用已有的请求 Cookie。一个本站账号可以绑定多个天学网账号，每个天学网 UID 同一时间只归属一个本站账号，会话过期后可单独更新。
+本站用 realtudy（`study.revlm.com`）的账号登录，注册、改密码和找回密码都在 realtudy。点「用 realtudy 登录」后，本站发一个随机 `state` 存进 Cookie 并跳到 realtudy 的 `/api/auth/up366`；在那边登录后带着 `code`（一天有效的 realtudy 会话）和 `state` 回到 `/api/account/realtudy`。本站核对 `state`，用这个会话向 realtudy 的 `GET /api/auth/me` 问清是谁，随即注销它，再发自己的 7 天会话。第一次来的人会自动建一个同名账号，按 `realtudy_id` 对应。需要拉取天学网作业时，从作业中心选择「绑定天学网账号」，使用天学网学生账号和密码（通过 Windows 客户端协议登录）绑定，也可以使用已有的请求 Cookie。一个本站账号可以绑定多个天学网账号，每个天学网 UID 同一时间只归属一个本站账号，会话过期后可单独更新。
 
-此次升级会从已有绑定补录天学网 UID，保留已有绑定和本站登录会话。从仅支持单一绑定的旧版本升级时，迁移会撤销当时已绑定账号的旧会话，相关用户需要重新登录本站。曾在预览中仅使用天学网登录的用户，需要注册本站账号后重新绑定。
+迁移 `0012_realtudy_accounts` 会删掉之前在本站注册的所有账号，连同它们的会话、天学网绑定和缓存的作业。之后大家用 realtudy 账号登录，再重新绑定天学网。
+
+## 错题送进 realtudy
+
+服务启动 1 分钟后开始，之后每 6 小时一次：对每个账号的每个天学网绑定，读取各课程最近 20 份已完成作业，把还没送过的作业里做错的选择题和单空填空题交给 realtudy 的 `POST /api/up366/items`，记在 `realtudy_pushed` 表里。题干、选项、答案和解析会送过去，老师批注、学生作答、得分和作业标题不会。听力、带图、阅读、完形、七选五、作文和多空填空不送。
 
 ## 管理员
 
-升级后，已有本站账号默认是普通用户。先注册并确认管理员账号可以正常登录，再在服务器上通过 `UP366_PG_DSN` 指向本站数据库，运行 `up366-server --grant-admin 用户名`。使用仓库的 systemd 部署时可以运行以下命令，将 `site_admin` 换成自己的本站用户名。
+升级后，已有本站账号默认是普通用户。先用管理员的 realtudy 账号登录一次本站，再在服务器上通过 `UP366_PG_DSN` 指向本站数据库，运行 `up366-server --grant-admin 用户名`。使用仓库的 systemd 部署时可以运行以下命令，将 `site_admin` 换成自己的本站用户名。
 
 ```bash
 sudo systemd-run --wait --pipe --collect --uid=ubuntu \
@@ -53,7 +57,7 @@ sudo systemd-run --wait --pipe --collect --uid=ubuntu \
 从账号菜单进入「用户管理」。可以按用户名搜索和分页查看账号、查看绑定数量、授予或撤销管理员权限、停用或启用账号，以及撤销其他账号的所有登录会话。角色变化立即生效。停用账号会撤销它已有的会话，启用后用户需重新登录。管理员不能通过管理后台操作自己的账号。
 
 ## API 概览
-- `POST /api/account/register, POST /api/account/login` — 用 username 和 password 注册或登录
+- `GET  /api/account/realtudy/start` — 去 realtudy 登录；`GET /api/account/realtudy?code=&state=` 是 realtudy 送回来的地方
 - `POST /api/account/up366/bind` — 登录本站后，用天学网账号和密码添加绑定（Windows 客户端协议）。有 `up366Uid` 查询参数时只更新对应绑定。
 - `GET  /api/account` — 返回当前账号的 `id`、`username`、`isAdmin` 和 `up366Uids`
 - `POST /api/account/up366` — 登录本站后，用天学网 Cookie 添加绑定或按 `up366Uid` 更新会话
@@ -87,12 +91,12 @@ GitHub Secrets：`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`，以及可选
 
 ## 鉴权与上线
 
-本站会话使用 `Secure`、`HttpOnly` Cookie，7 天后过期。登录、绑定、注销、按需导入及用户管理的 POST 接口需要请求头 `X-UP366-Request: 1`。用户管理接口需要管理员的本站会话。天学网密码只用于本次登录请求，天学网签发的 Cookie 加密保存在数据库中。
+本站会话使用 `Secure`、`HttpOnly` Cookie，7 天后过期。绑定、注销、按需导入及用户管理的 POST 接口需要请求头 `X-UP366-Request: 1`。用户管理接口需要管理员的本站会话。天学网密码只用于本次登录请求，天学网签发的 Cookie 加密保存在数据库中。
 
 本站登录用户只能查看和导出自己按需拉取的报告。前端静态文件由 Nginx 提供，服务端只处理 `/api/`。
 
-服务端需要 PostgreSQL、libcurl、libsodium 和 OpenSSL。Ubuntu 24.04 的运行包为 `libcurl4t64`、`libsodium23` 和 `libssl3t64`。部署时从 `/opt/up366/env` 读取 `UP366_PG_DSN`。GitHub Actions 首次部署会生成 `/opt/up366/account.env`，并以 `0600` 权限保存 32 字节加密密钥。手动部署时使用 `openssl rand -hex 32` 生成 `UP366_COOKIE_KEY` 并保存到该文件。升级和恢复数据库时使用同一把密钥。
+服务端需要 PostgreSQL、libcurl、libsodium 和 OpenSSL。Ubuntu 24.04 的运行包为 `libcurl4t64`、`libsodium23` 和 `libssl3t64`。部署时从 `/opt/up366/env` 读取 `UP366_PG_DSN`、`REALTUDY_URL`（本机能直接连到的 realtudy 后端，只支持 `http://`）和 `REALTUDY_KEY`（和 realtudy `config.hpp` 里的 `up366_key` 相同），缺后两项服务不启动，也不会执行迁移。`REALTUDY_SITE` 是浏览器去登录的地址，默认 `https://study.revlm.com`。GitHub Actions 首次部署会生成 `/opt/up366/account.env`，并以 `0600` 权限保存 32 字节加密密钥。手动部署时使用 `openssl rand -hex 32` 生成 `UP366_COOKIE_KEY` 并保存到该文件。升级和恢复数据库时使用同一把密钥。
 
 线上接入 AxisNow Multi-Edge（Cloudflare ⇄ AxisNow Edge）时，Edge 回源 Host/SNI 重写至 `up366-origin.revlm.com`，`nginx-up366.revlm.com.conf` 的 `server_name` 已同时包含 `up366.revlm.com` 和 `up366-origin.revlm.com`。为保持自动部署时 `nginx -t` 独立可通过，默认配置仍使用 `$http_cf_connecting_ip` 传递客户端 IP；如需在 Edge 回源时校验 `X-Edge-Secret` 并采信 `X-Axis-Client-IP`，可参考 [`deploy/nginx-edge-secret.conf.example`](./deploy/nginx-edge-secret.conf.example) 在服务器上以 `0640` 权限安装 `/etc/nginx/snippets/up366-edge-secret.conf` 并按说明启用。
 
-部署新版本后，先验证本站的注册、登录、绑定和报告隔离，再移除 `up366.revlm.com` 对应的 Cloudflare Access 应用。Cloudflare ⇄ AxisNow Edge 和 HTTPS 继续提供服务。按需拉取使用各用户绑定的会话。
+部署新版本后，先验证本站的登录、绑定和报告隔离，再移除 `up366.revlm.com` 对应的 Cloudflare Access 应用。Cloudflare ⇄ AxisNow Edge 和 HTTPS 继续提供服务。按需拉取使用各用户绑定的会话。

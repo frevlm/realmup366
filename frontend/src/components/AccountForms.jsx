@@ -50,54 +50,16 @@ export function Up366Form({ onSuccess, onAlternative, onCancel, uid }) {
   );
 }
 
-export function AccountForm({ onLogin }) {
-  const [registering, setRegistering] = useState(false);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState('');
-
-  async function submit(event) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const values = new FormData(form);
-    const credentials = { username: values.get('username').trim(), password: values.get('password') };
-    form.elements.password.value = '';
-    setPending(true);
-    setError('');
-    try {
-      await (registering ? api.register(credentials) : api.login(credentials));
-      onLogin(await api.currentAccount());
-    } catch (failure) {
-      setError(failure.message);
-    } finally {
-      setPending(false);
-    }
-  }
-
+// Accounts come from realtudy: sign in there, and it sends the browser back here.
+export function AccountForm() {
   return (
     <div className="login">
       <h1>UP366 作业中心</h1>
       <section className="lg-glass account-card">
-        <form className="account-form" onSubmit={submit}>
-          <label htmlFor="account-username">本站用户名</label>
-          <input id="account-username" name="username" className="field-input" autoComplete="username"
-            autoCapitalize="none" spellCheck={false} required minLength={3} maxLength={32}
-            pattern="[A-Za-z0-9_]+" placeholder={registering ? '3–32 位字母、数字或下划线' : undefined} />
-          <label htmlFor="account-password">本站密码</label>
-          <input key={registering} id="account-password" name="password" className="field-input"
-            type="password" autoComplete={registering ? 'new-password' : 'current-password'}
-            required maxLength={128} minLength={registering ? 12 : undefined}
-            placeholder={registering ? '至少 12 位' : undefined} />
-          {error && <div className="assignment-error" role="alert">{error}</div>}
-          <div className="button-row">
-            <button className="lg-liquid btn-liquid" ref={flowTo} type="submit" disabled={pending} aria-busy={pending}>
-              {pending ? '正在提交…' : registering ? '注册' : '登录'}
-            </button>
-            <button className="ghost" type="button" disabled={pending} onClick={() => {
-              setRegistering((value) => !value);
-              setError('');
-            }}>{registering ? '返回登录' : '创建账号'}</button>
-          </div>
-        </form>
+        <p>用 realtudy 账号登录。登录后回到这里，做错的题也会自动送进 realtudy 复习。</p>
+        <div className="button-row">
+          <a className="lg-liquid btn-liquid" ref={flowTo} href="/api/account/realtudy/start">用 realtudy 登录</a>
+        </div>
       </section>
     </div>
   );

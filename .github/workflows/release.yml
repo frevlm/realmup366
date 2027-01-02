@@ -46,7 +46,8 @@ jobs:
           cmake --build /tmp/libpg-build --target pg_tablegen -j "$(nproc)"
 
           mkdir -p backend/src/generated
-          /tmp/libpg-build/pg_tablegen "$CI_PG_DSN" backend/db/schema.sql backend/src/generated/db_tables.hpp \
+          cat backend/db/schema.sql backend/db/0*.sql > /tmp/full_schema.sql
+          /tmp/libpg-build/pg_tablegen "$CI_PG_DSN" /tmp/full_schema.sql backend/src/generated/db_tables.hpp \
             --namespace db \
             --queries backend/db/queries.sql \
             --queries-out backend/src/generated/db_queries.hpp
@@ -72,9 +73,30 @@ jobs:
         env:
           UP366_COOKIE_KEY: "0000000000000000000000000000000000000000000000000000000000000000"
         run: |
-          UP366_HOST=127.0.0.1 UP366_PORT=18366 UP366_PG_DSN="$CI_PG_DSN" ./backend/build/up366-server &
+          # A stand-in for realtudy, where people sign in: the codes alice, bob and admin are its users.
+          python3 - <<'PY' &
+          import http.server, json
+          users = {"alice": (1001, "ci_alice"), "bob": (1002, "ci_bob"), "admin": (1003, "ci_admin")}
+          class Realtudy(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  user = users.get(self.headers.get("Cookie", "").removeprefix("realtudy_session="))
+                  body = json.dumps({"data": {"id": user[0], "username": user[1]} if user else None}).encode()
+                  self.send_response(200 if user else 401)
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+              def do_POST(self):
+                  self.send_response(200)
+                  self.send_header("Content-Length", "0")
+                  self.end_headers()
+              def log_message(self, *args): pass
+          http.server.ThreadingHTTPServer(("127.0.0.1", 18400), Realtudy).serve_forever()
+          PY
+          REALTUDY_PID=$!
+          UP366_HOST=127.0.0.1 UP366_PORT=18366 UP366_PG_DSN="$CI_PG_DSN" \
+            REALTUDY_URL=http://127.0.0.1:18400 REALTUDY_KEY=realtudy-ci-key ./backend/build/up366-server &
           PID=$!
-          trap "kill $PID 2>/dev/null || true; wait $PID 2>/dev/null || true; rm -f /tmp/up366-ci-*.cookies" EXIT
+          trap "kill $PID $REALTUDY_PID 2>/dev/null || true; wait $PID 2>/dev/null || true; rm -f /tmp/up366-ci-*.cookies" EXIT
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:18366/api/health >/dev/null; then break; fi
             sleep 0.25
@@ -84,19 +106,25 @@ jobs:
           base=http://127.0.0.1:18366/api
           write=(-H 'X-UP366-Request: 1' -H 'Content-Type: application/json')
           alice=/tmp/up366-ci-alice.cookies bob=/tmp/up366-ci-bob.cookies admin=/tmp/up366-ci-admin.cookies
-          alice_json='{"username":"ci_alice","password":"ci-alice-password"}'
-          bob_json='{"username":"ci_bob","password":"ci-bob-password"}'
-          admin_json='{"username":"ci_admin","password":"ci-admin-password"}'
           status() { curl -sS -o /dev/null -w '%{http_code}' "$@"; }
           sql() { psql "$CI_PG_DSN" -XqAt -v ON_ERROR_STOP=1 -c "$1"; }
+          # Sign in through realtudy: start here, come back with realtudy's code and the state.
+          login() {
+            rm -f "$1"
+            local state
+            state=$(curl -fsS -c "$1" -o /dev/null -w '%{redirect_url}' "$base/account/realtudy/start")
+            [[ "$state" == https://study.revlm.com/api/auth/up366\?state=* ]]
+            test "$(status -b "$1" -c "$1" "$base/account/realtudy?code=$2&state=${state#*state=}")" = "${3:-302}"
+          }
 
           # Accounts and sessions.
-          test "$(status -X POST -d "$alice_json" "$base/account/register")" = 403
-          test "$(status -c "$alice" "${write[@]}" -d "$alice_json" "$base/account/register")" = 201
+          test "$(status "${write[@]}" -d '{"username":"ci_alice","password":"ci-alice-password"}' "$base/account/register")" = 404
+          login "$alice" alice
           grep -q '__Host-up366_session' "$alice"
-          test "$(status -c "$bob" "${write[@]}" -d "$bob_json" "$base/account/register")" = 201
-          test "$(status "${write[@]}" -d "$alice_json" "$base/account/register")" = 409
-          test "$(status "${write[@]}" -d '{"username":"ci_alice","password":"incorrect-password"}' "$base/account/login")" = 401
+          login "$bob" bob
+          login /tmp/up366-ci-other.cookies nobody 502
+          test "$(status "$base/account/realtudy?code=alice&state=0")" = 400
+          test "$(status -b "$bob" "$base/account/realtudy?code=alice&state=0")" = 400
           curl -fsS -b "$alice" "$base/account" | grep -Fq '"up366Uids":[]'
           test "$(status -b "$alice" "$base/up366/courses")" = 409
           test "$(status -b "$alice" "${write[@]}" -d '{"cookie":"bad"}' "$base/account/up366")" = 400
@@ -107,7 +135,7 @@ jobs:
           # Administrators.
           test "$(status "$base/admin/users")" = 401
           test "$(status -b "$bob" "$base/admin/users")" = 403
-          test "$(status -c "$admin" "${write[@]}" -d "$admin_json" "$base/account/register")" = 201
+          login "$admin" admin
           UP366_PG_DSN="$CI_PG_DSN" ./backend/build/up366-server --grant-admin ci_admin
           admin_id=$(curl -fsS -b "$admin" "$base/account" |
             python3 -c 'import json,sys; item=json.load(sys.stdin); assert item["isAdmin"] is True; print(item["id"])')
@@ -123,13 +151,13 @@ jobs:
           test "$(status -b "$bob" "$base/admin/users")" = 403
           test "$(action revoke-sessions)" = 200
           test "$(status -b "$bob" "$base/account")" = 401
-          curl -fsS -c "$bob" "${write[@]}" -d "$bob_json" "$base/account/login" >/dev/null
+          login "$bob" bob
           test "$(action disable)" = 200
           test "$(status -b "$bob" "$base/account")" = 401
-          test "$(status "${write[@]}" -d "$bob_json" "$base/account/login")" = 401
+          login /tmp/up366-ci-other.cookies bob 403
           test "$(action enable)" = 200
           test "$(status -b "$bob" "$base/account")" = 401
-          curl -fsS -c "$bob" "${write[@]}" -d "$bob_json" "$base/account/login" >/dev/null
+          login "$bob" bob
 
           # Bound accounts and pulled reports, seeded without calling UP366.
           report='{"title":"CI report","sections":[{"title":"一、填空题","questions":[
@@ -181,11 +209,11 @@ jobs:
           test "$(status -b "$alice" -X POST "$base/account/logout")" = 403
           curl -fsS -b "$alice" -c "$alice" "${write[@]}" -X POST "$base/account/logout" >/dev/null
           test "$(status -b /tmp/up366-ci-old.cookies "$base/account")" = 401
-          curl -fsS -c "$alice" "${write[@]}" -d "$alice_json" "$base/account/login" >/dev/null
+          login "$alice" alice
           curl -fsS -b "$alice" "$base/account" | grep -q '"username":"ci_alice"'
           sql "UPDATE app_sessions SET expires_at = now()"
           test "$(status -b "$alice" "$base/account")" = 401
-          curl -fsS -c "$alice" "${write[@]}" -d "$alice_json" "$base/account/login" >/dev/null
+          login "$alice" alice
           test "$(sql "SELECT count(*) FROM app_sessions WHERE expires_at <= now()")" = 0  # signing in clears them
           echo "All smoke tests passed!"
 

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <regex>
 #include <sstream>
 #include <tuple>
 #include <vector>
@@ -221,6 +222,41 @@ std::optional<ExportFile> export_report(json report, const std::string& format, 
     return ExportFile{file, f.mime, std::move(body)};
   }
   return std::nullopt;
+}
+
+json realtudy_items(const json& report) {
+  static const std::regex blank(R"(_+\(\d+\)_+)"), numbered(R"(^\d+- )"), slash(R"(\s*/\s*)");
+  json items = json::array();
+  for (const auto& section : report.value("sections", json::array())) {
+    for (const auto& q : section.value("questions", json::array())) {
+      const auto kind = jstr(q, "kind"), analysis = jstr(q, "analysis");
+      const bool fill = kind == "fill_blank" && q.value("blanks", json::array()).size() <= 1;
+      if (!q.value("isWrong", false) || q.contains("media") || q.contains("transcript") || (kind != "choice" && !fill))
+        continue;
+      // The analysis ends with the teacher's comment, which may name the student.
+      json body = {{"kind", fill ? "fill" : "choice"}, {"question", std::regex_replace(jstr(q, "stemBlank"), blank, "____")},
+                   {"explain", trim(analysis.substr(0, analysis.find("批注：")))}, {"source", "up366"}};
+      json& answer = body["answer"] = json::array();
+      if (fill) { // "1- who/that": every accepted answer
+        const auto text = std::regex_replace(trim(jstr(q, "answer")), numbered, "");
+        for (std::sregex_token_iterator it(text.begin(), text.end(), slash, -1), end; it != end; ++it)
+          if (it->length()) answer.push_back(it->str());
+        if (body["question"].get<std::string>().find("____") == std::string::npos) continue;
+      } else { // "C" or "AC": the options' places
+        std::string labels;
+        for (const auto& option : q.value("options", json::array())) {
+          body["options"].push_back(jstr(option, "content"));
+          labels += jstr(option, "label").substr(0, 1);
+        }
+        for (const char c : jstr(q, "answer"))
+          if (std::isupper(static_cast<unsigned char>(c)) && labels.find(c) != std::string::npos)
+            answer.push_back(labels.find(c));
+        if (labels.size() < 2) continue;
+      }
+      if (!answer.empty()) items.push_back({{"subject", "en"}, {"body", std::move(body)}});
+    }
+  }
+  return items;
 }
 
 } // namespace up366

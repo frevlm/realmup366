@@ -3,7 +3,6 @@
 #include <array>
 #include <chrono>
 #include <mutex>
-#include <semaphore>
 #include <unordered_map>
 
 #include <pg/pg.hpp>
@@ -23,10 +22,17 @@ struct Account {
   bool is_admin;
 };
 
-// Site accounts, their sessions and their UP366 bindings.
+// Where realtudy is: site for the browser, url for this server, key for realtudy's realmup366 routes.
+struct Realtudy {
+  std::string site;
+  std::string url;
+  std::string key;
+};
+
+// Site accounts (from realtudy), their sessions and their UP366 bindings.
 class Accounts {
 public:
-  Accounts(pg::pool& pool, const std::string& cookie_key);
+  Accounts(pg::pool& pool, const std::string& cookie_key, Realtudy realtudy);
   void mount(httplib::Server& server);
   std::optional<Account> authenticate(const httplib::Request& request);
   // The UID of the binding the request picks: its up366Uid, or the only one.
@@ -34,7 +40,7 @@ public:
   collector::StudentSession up366_session(const Account& account, int64_t uid);
 
 private:
-  void credentials(const httplib::Request& request, httplib::Response& response, bool registering);
+  void realtudy_callback(const httplib::Request& request, httplib::Response& response);
   void save_binding(const httplib::Request& request, httplib::Response& response,
                     const Account& account, const collector::StudentSession& session);
   json profile(const Account& account);
@@ -48,8 +54,7 @@ private:
 
   pg::pool& pool_;
   std::array<unsigned char, crypto_aead_xchacha20poly1305_ietf_KEYBYTES> key_{};
-  std::string dummy_hash_;
-  std::counting_semaphore<2> password_slots_{2};
+  Realtudy realtudy_;
   std::mutex attempts_mutex_;
   std::unordered_map<std::string, Attempts> attempts_;
 };

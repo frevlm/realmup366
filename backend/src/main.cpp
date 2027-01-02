@@ -1,4 +1,7 @@
 #include <cctype>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <charconv>
 #include <cstdlib>
 #include <iostream>
@@ -65,9 +68,13 @@ int main(int argc, char** argv) {
     return 1;
   }
   pg::pool pool({.dsn = dsn, .max_conns = 6, .acquire_timeout = std::chrono::seconds{15}, .transact_attempts = 3});
-  pg::migrate(pool, {.migrations = {{"0011_one_schema", up366::kSchemaSql}}});
+  const auto migrate = [&] {
+    pg::migrate(pool, {.migrations = {{"0011_one_schema", up366::kSchemaSql},
+                                      {"0012_realtudy_accounts", up366::kRealtudySql}}});
+  };
 
   if (argc == 3 && std::string_view(argv[1]) == "--grant-admin") {
+    migrate();
     pg::conn c(pool);
     const bool granted = db::set_admin_by_username(c, argv[2]) == 1;
     (granted ? std::cout : std::cerr) << (granted ? "Administrator access enabled\n" : "The account must already exist and be enabled\n");
@@ -82,8 +89,54 @@ int main(int argc, char** argv) {
     std::cerr << "Invalid UP366_PORT\n";
     return 1;
   }
+  // Accounts come from realtudy, and wrong answers go there.
+  const up366::Realtudy realtudy{env("REALTUDY_SITE", "https://study.revlm.com"), env("REALTUDY_URL"), env("REALTUDY_KEY")};
+  if (realtudy.url.empty() || realtudy.key.empty()) {
+    std::cerr << "REALTUDY_URL and REALTUDY_KEY are required\n";
+    return 1;
+  }
+  up366::Accounts accounts(pool, env("UP366_COOKIE_KEY"), realtudy);
+  migrate();
 
-  up366::Accounts accounts(pool, env("UP366_COOKIE_KEY"));
+  // A minute after start and then every 6 hours, each bound UP366 account's new finished
+  // assignments send their wrong choice and fill-in questions to its realtudy user.
+  std::jthread realtudy_push([&](std::stop_token stop) {
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    std::unique_lock lock(mutex);
+    for (auto wait = std::chrono::minutes(1); !wake.wait_for(lock, stop, wait, [] { return false; }) &&
+         !stop.stop_requested(); wait = std::chrono::hours(6)) {
+      const auto bindings = [&] { pg::conn c(pool); return db::realtudy_bindings(c); }();
+      for (const auto& binding : bindings) {
+        try {
+          const auto session = accounts.up366_session({binding.account_id, "", false}, binding.up366_uid);
+          for (const auto& course : up366::collector::list_courses(session)["items"]) {
+            const auto course_id = course["id"].get<int64_t>();
+            for (const auto& task : up366::collector::list_assignments(session, course_id, 20, 0)["items"]) {
+              const auto task_id = task["id"].get<std::string>();
+              if (stop.stop_requested()) return;
+              const db::was_pushed_params pushed{.up366_uid = binding.up366_uid, .study_task_id = task_id};
+              if (pg::conn c(pool); db::was_pushed(c, pushed)) continue;
+              const auto items = up366::realtudy_items(up366::collector::fetch_assignment(session, course_id, task_id));
+              if (!items.empty()) {
+                httplib::Client client(realtudy.url);
+                client.set_read_timeout(300);
+                const auto res = client.Post("/api/up366/items", {{"Authorization", "Bearer " + realtudy.key}},
+                                             json{{"user", binding.realtudy_id}, {"items", items}}.dump(),
+                                             "application/json");
+                if (!res || res->status != 200) throw std::runtime_error("realtudy did not take the items");
+              }
+              pg::conn c(pool);
+              db::mark_pushed(c, {.up366_uid = binding.up366_uid, .study_task_id = task_id});
+            }
+          }
+        } catch (const std::exception& e) {
+          std::cerr << "[up366-server] realtudy push for UID " << binding.up366_uid << " stopped: " << e.what() << '\n';
+        }
+      }
+    }
+  });
+
   httplib::Server svr;
   svr.set_payload_max_length(4 * 1024 * 1024);
   svr.set_default_headers({{"X-Content-Type-Options", "nosniff"}, {"Cache-Control", "no-store"}});

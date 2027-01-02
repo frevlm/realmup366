@@ -62,8 +62,6 @@ const bindingQuery = (up366Uid) => up366Uid ? `?${new URLSearchParams({ up366Uid
 
 export const api = {
   currentAccount: (signal) => request('/account', { signal }),
-  register: (credentials) => post('/account/register', credentials),
-  login: (credentials) => post('/account/login', credentials),
   bindNativeUp366: (credentials, uid) => post(`/account/up366/bind${bindingQuery(uid)}`, credentials),
   logout: () => post('/account/logout'),
   listUsers: (query, offset, signal) =>

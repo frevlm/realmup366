@@ -3,4 +3,5 @@
 
 namespace up366 {
 inline constexpr std::string_view kSchemaSql = R"UP366SQL(@UP366_SCHEMA_SQL@)UP366SQL";
+inline constexpr std::string_view kRealtudySql = R"UP366SQL(@UP366_REALTUDY_SQL@)UP366SQL";
 }
