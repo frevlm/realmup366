@@ -75,11 +75,17 @@ function CourseAssignments({ uid, course, onOpen, hidden }) {
   const [failure, setFailure] = useState(null);
   const openRequest = useRef(null);
   useEffect(() => () => openRequest.current?.abort(), []);
-  const retryPage = () => setPageAttempt((value) => value + 1);
-  const loadPage = useCallback(
-    (signal) => api.listAssignments({ up366Uid: uid, courseId: course.id, limit: PAGE_SIZE, offset }, signal),
-    [uid, course.id, offset, pageAttempt],
-  );
+  const fresh = useRef(false);
+  const retryPage = () => {
+    fresh.current = true;
+    setPageAttempt((value) => value + 1);
+  };
+  const loadPage = useCallback((signal) => {
+    const params = { up366Uid: uid, courseId: course.id, limit: PAGE_SIZE, offset };
+    if (fresh.current) params.refresh = 1;
+    fresh.current = false;
+    return api.listAssignments(params, signal);
+  }, [uid, course.id, offset, pageAttempt]);
   const page = useRequest(loadPage);
   const { items = [], total } = page?.data ?? {};
 
