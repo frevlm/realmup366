@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <iostream>
 #include <vector>
 
 #include "db_queries.hpp"
@@ -110,7 +111,8 @@ void handle(httplib::Response& response, F&& fn) {
     fn();
   } catch (const collector::UpstreamError& e) {
     respond(response, e.status, {{"error", e.what()}});
-  } catch (const std::exception&) {
+  } catch (const std::exception& e) {
+    std::cerr << "[up366-server] account: " << e.what() << '\n';
     respond(response, 500, {{"error", "账号服务暂时不可用，请稍后重试"}});
   }
 }
@@ -166,8 +168,10 @@ void Accounts::realtudy_callback(const httplib::Request& request, httplib::Respo
   const auto me = client.Get("/api/auth/me", code);
   client.Post("/api/auth/signout", code, "", "application/json");
   const auto user = me && me->status == 200 ? json::parse(me->body, nullptr, false).value("data", json::object()) : json();
-  if (!user.is_object() || !user.value("id", json()).is_number_integer() || !user.value("username", json()).is_string())
-    return respond(response, 502, {{"error", "realtudy 没有确认登录，请重新登录"}});
+  if (!user.is_object() || !user.value("id", json()).is_number_integer() || !user.value("username", json()).is_string()) {
+    std::cerr << "[up366-server] realtudy /api/auth/me -> " << (me ? "HTTP " + std::to_string(me->status) : httplib::to_string(me.error())) << '\n';
+    return respond(response, 401, {{"error", "realtudy 没有确认登录，请重新登录"}});
+  }
   pg::conn c(pool_);
   const auto account = db::realtudy_account(c, {.realtudy_id = user["id"].get<int64_t>(),
                                                 .username = user["username"].get<std::string>()});
