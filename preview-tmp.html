@@ -23,7 +23,7 @@ window.fetch=async(url,opt={})=>{
  const p=u.pathname.replace('/api','');
  await new Promise(r=>setTimeout(r,p.startsWith('/up366')?700:250));
  let out;const j=(d,c=200)=>{out=new Response(JSON.stringify(d),{status:c,headers:{'content-type':'application/json'}})};
- const r={writeHead(){},end(t){out=new Response(t)}};
+ const q={url:u.pathname+u.search}, r={writeHead(){},end(t){out=new Response(t)}};
  (()=>{const u=new URL(q.url,'http://x');const p=u.pathname.replace('/api','');const j=(d,c=200)=>{r.writeHead(c,{'content-type':'application/json'});r.end(JSON.stringify(d))};
  if(p=='/account')return logged?j(acct):j({error:'x',code:'session_required'},401);
  if(p=='/account/login'){logged=true;return j({})} if(p=='/account/logout'){logged=false;return j({})}
