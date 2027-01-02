@@ -70,3 +70,9 @@ RETURNING id;
 
 -- name: report_body :opt
 SELECT body FROM reports WHERE id = :id AND account_id = :account_id AND expires_at > now();
+
+-- name: cached_body :opt
+SELECT body FROM reports WHERE account_id = :account_id AND cache_key = :cache_key AND expires_at > now();
+
+-- name: delete_cached :exec
+DELETE FROM reports WHERE account_id = :account_id AND starts_with(cache_key, :prefix::text);

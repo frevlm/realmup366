@@ -74,6 +74,7 @@ code { font-size: var(--size-small); }
 
 .menu { position: relative; }
 .menu summary { list-style: none; cursor: pointer; }
+.menu:not([open]) > .menu-list { display: none; } /* 关着的菜单不给加载画线 */
 .menu summary::-webkit-details-marker, .question-item summary::-webkit-details-marker { display: none; }
 .menu[open] summary { --tint: 7%; color: var(--text); }
 .menu-list { position: absolute; z-index: 1; top: calc(100% + var(--space-2)); right: 0; min-width: 160px; padding: var(--space-2); display: grid; border-radius: var(--radius-control); background: var(--surface); box-shadow: 0 0 0 1px var(--border), var(--glass-shadow); text-shadow: none; }

@@ -16,6 +16,11 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 /* WebGL mode: the canvas paints the stage, the glass and the liquid; DOM keeps the text and the hit targets */
 .lg-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; z-index: 0; pointer-events: none; }
 .lg-gl > :not(.lg-canvas) { position: relative; z-index: 1; }
+/* before the script runs nothing may show; if it never comes, the page shows by itself */
+.lg-stage[data-load] > * { animation: lg-wait 3s step-end !important; }
+.lg-stage[data-load] { animation: lg-dry 3s step-end; }
+@keyframes lg-dry { from { background: var(--bg); } }
+@keyframes lg-wait { from { visibility: hidden; } }
 .lg-gl .lg-glass { background: none; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; }
 .lg-gl .lg-liquid { background: none; box-shadow: none; }
 

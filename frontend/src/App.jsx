@@ -3,7 +3,7 @@ import { api } from './api.js';
 import { AccountForm, BindForm, Up366Form } from './components/AccountForms.jsx';
 import { Icon, IconButton, Menu } from './components/Controls.jsx';
 import { Picker } from './components/Picker.jsx';
-import { flowTo, mountWater } from './water.js';
+import { flowTo, mountWater, playLoad } from './water.js';
 
 const PAGE_SIZE = 20;
 const FORMATS = { html: '打印 / PDF', md: 'Markdown 文档', tsv: 'Anki 卡片', json: 'JSON 数据' };
@@ -75,11 +75,17 @@ function CourseAssignments({ uid, course, onOpen, hidden }) {
   const [failure, setFailure] = useState(null);
   const openRequest = useRef(null);
   useEffect(() => () => openRequest.current?.abort(), []);
-  const retryPage = () => setPageAttempt((value) => value + 1);
-  const loadPage = useCallback(
-    (signal) => api.listAssignments({ up366Uid: uid, courseId: course.id, limit: PAGE_SIZE, offset }, signal),
-    [uid, course.id, offset, pageAttempt],
-  );
+  const fresh = useRef(false);
+  const retryPage = () => {
+    fresh.current = true;
+    setPageAttempt((value) => value + 1);
+  };
+  const loadPage = useCallback((signal) => {
+    const params = { up366Uid: uid, courseId: course.id, limit: PAGE_SIZE, offset };
+    if (fresh.current) params.refresh = 1;
+    fresh.current = false;
+    return api.listAssignments(params, signal);
+  }, [uid, course.id, offset, pageAttempt]);
   const page = useRequest(loadPage);
   const { items = [], total } = page?.data ?? {};
 
@@ -520,7 +526,10 @@ export default function App() {
   useEffect(() => mountWater(stage.current), []);
 
   useEffect(() => {
-    if (session?.data) setAccount(session.data);
+    if (session?.data) {
+      setAccount(session.data);
+      playLoad(stage.current); // 登录后的作业中心是入口页；登录页、详情和管理页直接显示
+    }
     if (session?.status === 401) setAccount(null);
   }, [session]);
 
