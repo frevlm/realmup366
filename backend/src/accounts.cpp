@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <iostream>
 #include <vector>
 
 #include "db_queries.hpp"
@@ -110,7 +111,8 @@ void handle(httplib::Response& response, F&& fn) {
     fn();
   } catch (const collector::UpstreamError& e) {
     respond(response, e.status, {{"error", e.what()}});
-  } catch (const std::exception&) {
+  } catch (const std::exception& e) {
+    std::cerr << "[up366-server] account: " << e.what() << '\n';
     respond(response, 500, {{"error", "账号服务暂时不可用，请稍后重试"}});
   }
 }
