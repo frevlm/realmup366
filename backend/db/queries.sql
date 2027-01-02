@@ -78,3 +78,9 @@ SELECT up366_uid FROM realtudy_pushed WHERE up366_uid = :up366_uid AND study_tas
 -- name: mark_pushed :exec
 INSERT INTO realtudy_pushed (up366_uid, study_task_id) VALUES (:up366_uid, :study_task_id)
 ON CONFLICT DO NOTHING;
+
+-- name: cached_body :opt
+SELECT body FROM reports WHERE account_id = :account_id AND cache_key = :cache_key AND expires_at > now();
+
+-- name: delete_cached :exec
+DELETE FROM reports WHERE account_id = :account_id AND starts_with(cache_key, :prefix::text);

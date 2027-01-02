@@ -159,9 +159,26 @@ int main(int argc, char** argv) {
     });
   });
 
+  // Answers this account's copy of a UP366 list from the last 7 days, or pulls a new one and keeps it.
+  // ?refresh=1 first drops every list kept for that UP366 account.
+  const auto cached_list = [&](const httplib::Request& req, httplib::Response& res, const up366::Account& account,
+                               int64_t uid, const std::string& name, auto&& pull) {
+    const auto prefix = "list:" + std::to_string(uid) + ":";
+    {
+      pg::conn c(pool);
+      if (req.get_param_value("refresh") == "1") db::delete_cached(c, {.account_id = account.id, .prefix = prefix});
+      else if (const auto row = db::cached_body(c, {.account_id = account.id, .cache_key = prefix + name}))
+        return res.set_content(row->body.text, "application/json; charset=utf-8");
+    }
+    const json body = pull(accounts.up366_session(account, uid));
+    pg::conn c(pool);
+    db::save_report(c, {.account_id = account.id, .cache_key = prefix + name, .body = pg::jsonb{body.dump()}});
+    send(res, 200, body);
+  };
+
   svr.Get("/api/up366/courses", [&](const httplib::Request& req, httplib::Response& res) {
     signed_in(req, res, [&](const up366::Account& account) {
-      send(res, 200, up366::collector::list_courses(accounts.up366_session(account, accounts.binding_uid(account, req))));
+      cached_list(req, res, account, accounts.binding_uid(account, req), "courses", up366::collector::list_courses);
     });
   });
 
@@ -172,7 +189,9 @@ int main(int argc, char** argv) {
       const auto offset = parse_int<int>(req.has_param("offset") ? req.get_param_value("offset") : "0");
       if (!course || *course <= 0 || !limit || *limit < 1 || *limit > 50 || !offset || *offset < 0)
         return send(res, 400, {{"error", "无效的课程或分页参数"}});
-      send(res, 200, up366::collector::list_assignments(accounts.up366_session(account, accounts.binding_uid(account, req)), *course, *limit, *offset));
+      cached_list(req, res, account, accounts.binding_uid(account, req),
+                  std::to_string(*course) + ":" + std::to_string(*limit) + ":" + std::to_string(*offset),
+                  [&](const auto& session) { return up366::collector::list_assignments(session, *course, *limit, *offset); });
     });
   });
 
@@ -196,6 +215,23 @@ int main(int argc, char** argv) {
       pg::conn c(pool);
       send(res, 200, {{"id", db::save_report(c, {.account_id = account.id, .cache_key = key,
                                                    .body = pg::jsonb{report.dump()}}).id}});
+    });
+  });
+
+  svr.Get("/api/up366/wrong-questions", [&](const httplib::Request& req, httplib::Response& res) {
+    signed_in(req, res, [&](const up366::Account& account) {
+      send(res, 200, up366::collector::list_wrong_questions(accounts.up366_session(account, accounts.binding_uid(account, req))));
+    });
+  });
+
+  svr.Post("/api/up366/corrections", [&](const httplib::Request& req, httplib::Response& res) {
+    if (!up366::account_write_allowed(req)) return send(res, 403, {{"error", "请求来源无效"}});
+    signed_in(req, res, [&](const up366::Account& account) {
+      const auto id = req.get_param_value("questionId");
+      if (id.empty() || id.size() > 64 || id.find_first_of("\"<>&") != std::string::npos)
+        return send(res, 400, {{"error", "无效的题目编号"}});
+      send(res, 200, up366::collector::correct_wrong_question(
+                         accounts.up366_session(account, accounts.binding_uid(account, req)), id));
     });
   });
 

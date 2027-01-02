@@ -74,6 +74,7 @@ code { font-size: var(--size-small); }
 
 .menu { position: relative; }
 .menu summary { list-style: none; cursor: pointer; }
+.menu:not([open]) > .menu-list { display: none; } /* 关着的菜单不给加载画线 */
 .menu summary::-webkit-details-marker, .question-item summary::-webkit-details-marker { display: none; }
 .menu[open] summary { --tint: 7%; color: var(--text); }
 .menu-list { position: absolute; z-index: 1; top: calc(100% + var(--space-2)); right: 0; min-width: 160px; padding: var(--space-2); display: grid; border-radius: var(--radius-control); background: var(--surface); box-shadow: 0 0 0 1px var(--border), var(--glass-shadow); text-shadow: none; }
@@ -108,6 +109,7 @@ code { font-size: var(--size-small); }
 .question-item { margin-top: var(--space-8); overflow-wrap: anywhere; }
 .question-item + .question-item { margin-top: calc(var(--space-16) + var(--pad)); }
 .question-item h3 { display: flex; align-items: center; gap: var(--space-3); font-size: var(--size-small); line-height: 20px; font-weight: 400; color: var(--text-3); }
+.question-item h3 .ghost { margin-left: auto; }
 .q-badge { padding: 0 var(--space-2); border-radius: var(--radius-pill); background: color-mix(in srgb, var(--danger) 8%, transparent); color: var(--danger); font-size: var(--size-small); font-weight: 600; }
 .question-text { max-width: 40em; white-space: pre-wrap; text-wrap: pretty; margin-top: var(--space-4); line-height: 28px; }
 .question-image, .question-audio { display: block; max-width: 100%; height: auto; margin-top: var(--space-6); }

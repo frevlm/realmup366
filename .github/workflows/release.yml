@@ -175,6 +175,12 @@ jobs:
           ALICE_ID=$(report_id ci_alice_601) ALICE_SECOND_ID=$(report_id ci_alice_602) BOB_ID=$(report_id ci_bob_603)
           curl -fsS -b "$alice" "$base/account" | grep -Fq '"up366Uids":["601","602"]'
           test "$(status -b "$alice" "$base/up366/courses?up366Uid=603")" = 404
+          # Lists kept for a week answer without UP366; refresh=1 drops them and asks UP366 again.
+          sql "INSERT INTO reports (account_id, cache_key, body)
+               SELECT id, 'list:601:courses', '{\"items\":[{\"id\":1,\"name\":\"CI course\"}]}' FROM app_accounts WHERE username = 'ci_alice'"
+          curl -fsS -b "$alice" "$base/up366/courses?up366Uid=601" | grep -Fq 'CI course'
+          test "$(status -b "$alice" "$base/up366/courses?up366Uid=601&refresh=1")" = 424
+          test "$(sql "SELECT count(*) FROM reports WHERE starts_with(cache_key, 'list:')")" = 0
           task="$base/up366/assignments/import?courseId=1&studyTaskId=ci-task"
           test "$(status -X POST -b "$alice" "$task&up366Uid=601")" = 403
           test "$(status -b "$alice" "${write[@]}" -X POST "$task")" = 400

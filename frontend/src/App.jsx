@@ -3,7 +3,7 @@ import { api } from './api.js';
 import { AccountForm, BindForm, Up366Form } from './components/AccountForms.jsx';
 import { Icon, IconButton, Menu } from './components/Controls.jsx';
 import { Picker } from './components/Picker.jsx';
-import { flowTo, mountWater } from './water.js';
+import { flowTo, mountWater, playLoad } from './water.js';
 
 const PAGE_SIZE = 20;
 const FORMATS = { html: '打印 / PDF', md: 'Markdown 文档', tsv: 'Anki 卡片', json: 'JSON 数据' };
@@ -75,11 +75,17 @@ function CourseAssignments({ uid, course, onOpen, hidden }) {
   const [failure, setFailure] = useState(null);
   const openRequest = useRef(null);
   useEffect(() => () => openRequest.current?.abort(), []);
-  const retryPage = () => setPageAttempt((value) => value + 1);
-  const loadPage = useCallback(
-    (signal) => api.listAssignments({ up366Uid: uid, courseId: course.id, limit: PAGE_SIZE, offset }, signal),
-    [uid, course.id, offset, pageAttempt],
-  );
+  const fresh = useRef(false);
+  const retryPage = () => {
+    fresh.current = true;
+    setPageAttempt((value) => value + 1);
+  };
+  const loadPage = useCallback((signal) => {
+    const params = { up366Uid: uid, courseId: course.id, limit: PAGE_SIZE, offset };
+    if (fresh.current) params.refresh = 1;
+    fresh.current = false;
+    return api.listAssignments(params, signal);
+  }, [uid, course.id, offset, pageAttempt]);
   const page = useRequest(loadPage);
   const { items = [], total } = page?.data ?? {};
 
@@ -259,6 +265,66 @@ function AssignmentDetail({ id, onBack }) {
   );
 }
 
+// 错题本：作答和判题在 realtudy，这里列出天学网错题本里的选择题和填空题，逐题交上标准答案。
+function Corrections({ uid }) {
+  const [attempt, setAttempt] = useState(0);
+  const [cleared, setCleared] = useState([]);
+  const [pending, setPending] = useState(null);
+  const [message, setMessage] = useState(null);
+  const load = useCallback((signal) => api.listWrongQuestions(uid, signal), [uid, attempt]);
+  const result = useRequest(load);
+  const items = (result?.data?.items ?? []).filter((item) => !cleared.includes(item.id));
+
+  async function correct(question) {
+    if (!window.confirm(`给第 ${question.number || '?'} 题交上标准答案？老师能看到这次订正，提交后不能撤回。`)) return;
+    setPending(question.id);
+    setMessage(null);
+    try {
+      const { questions } = await api.correctWrongQuestion(uid, question.id);
+      setCleared((ids) => [...ids, ...questions.map((item) => item.id)]);
+      setMessage({ text: `已订正 ${questions.length} 道` });
+    } catch (failure) {
+      setMessage({ text: failure.message, error: true });
+    } finally {
+      setPending(null);
+    }
+  }
+
+  return (
+    <Page title="错题本" meta={result?.data && `${items.length} 道可订正的选择题和填空题`}
+      tools={(
+        <div className="lg-glass pill">
+          <IconButton icon="refresh" label="刷新" disabled={pending !== null}
+            onClick={() => { setCleared([]); setAttempt((value) => value + 1); }} />
+        </div>
+      )}>
+      {message && <p className={message.error ? 'assignment-error' : 'page-meta'}
+        role={message.error ? 'alert' : 'status'}>{message.text}</p>}
+      {!result && <p className="list-message" role="status">正在读取错题本…</p>}
+      {result?.error && <Failure message={result.error} onRetry={() => setAttempt((value) => value + 1)} />}
+      {result?.data && !items.length && <p className="list-message">错题本里没有可订正的选择题或填空题</p>}
+      {items.length > 0 && (
+        <div className="sheet">
+          {items.map((question) => (
+            <article className="question-item" key={question.id}>
+              <h3>
+                {[question.number, question.name].filter(Boolean).join(' · ')}
+                <button className="ghost" disabled={pending !== null} aria-busy={pending === question.id}
+                  onClick={() => correct(question)}>{pending === question.id ? '正在订正…' : '订正'}</button>
+              </h3>
+              {question.stem && <p className="question-text">{question.stem}</p>}
+              <details>
+                <summary>查看答案</summary>
+                <div className="answer"><p className="question-text">{question.answer}</p></div>
+              </details>
+            </article>
+          ))}
+        </div>
+      )}
+    </Page>
+  );
+}
+
 function UserAdmin({ currentId }) {
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
@@ -354,7 +420,7 @@ function Workspace({ account, onAccount, onLogout }) {
   const [selectedUid, setSelectedUid] = useState(null);
   const [courseId, setCourseId] = useState(null);
   const [courseAttempt, setCourseAttempt] = useState(0);
-  const [view, setView] = useState({}); // 默认是作业列表，也可以是 { reportId }、{ binding } 或 { admin }
+  const [view, setView] = useState({}); // 默认是作业列表，也可以是 { reportId }、{ binding }、{ corrections } 或 { admin }
   const [loggingOut, setLoggingOut] = useState(false);
   const [error, setError] = useState('');
   const uid = selectedUid ?? account.up366Uids[0];
@@ -391,6 +457,7 @@ function Workspace({ account, onAccount, onLogout }) {
 
   function content() {
     if (admin) return <UserAdmin currentId={account.id} />;
+    if (view.corrections && uid) return <Corrections key={uid} uid={uid} />;
     if (view.binding) {
       const { uid: target, manual } = view.binding;
       const Form = manual ? BindForm : Up366Form;
@@ -435,6 +502,7 @@ function Workspace({ account, onAccount, onLogout }) {
           {account.up366Uids.map((value) => (
             <button className="ghost" key={value} aria-pressed={value === uid} onClick={() => selectAccount(value)}>天学网 UID {value}</button>
           ))}
+          {uid && <button className="ghost" onClick={() => setView({ corrections: true })}>错题本</button>}
           {uid && <button className="ghost" onClick={() => setView({ binding: { uid } })}>更新会话</button>}
           <button className="ghost" onClick={() => setView({ binding: {} })}>{uid ? '绑定其他账号' : '绑定天学网账号'}</button>
           <hr />
@@ -458,7 +526,10 @@ export default function App() {
   useEffect(() => mountWater(stage.current), []);
 
   useEffect(() => {
-    if (session?.data) setAccount(session.data);
+    if (session?.data) {
+      setAccount(session.data);
+      playLoad(stage.current); // 登录后的作业中心是入口页；登录页、详情和管理页直接显示
+    }
     if (session?.status === 401) setAccount(null);
   }, [session]);
 

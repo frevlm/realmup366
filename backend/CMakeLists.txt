@@ -32,6 +32,7 @@ FetchContent_MakeAvailable(httplib nlohmann_json)
 find_package(Threads REQUIRED)
 find_package(CURL REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+find_package(ZLIB REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
 
@@ -58,6 +59,7 @@ target_link_libraries(up366-server PRIVATE
   Threads::Threads
   CURL::libcurl
   OpenSSL::Crypto
+  ZLIB::ZLIB
   PkgConfig::SODIUM
 )
 
@@ -81,7 +83,7 @@ add_test(NAME xml_parser_tests COMMAND up366-parser-test)
 
 add_executable(up366-request-test tests/test_web_request.cpp src/upstream.cpp src/xml_parser.cpp)
 target_include_directories(up366-request-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${nlohmann_json_SOURCE_DIR}")
-target_link_libraries(up366-request-test PRIVATE CURL::libcurl OpenSSL::Crypto Threads::Threads)
+target_link_libraries(up366-request-test PRIVATE CURL::libcurl OpenSSL::Crypto ZLIB::ZLIB Threads::Threads)
 if(WIN32)
   target_link_libraries(up366-request-test PRIVATE ws2_32)
 endif()
