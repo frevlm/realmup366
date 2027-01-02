@@ -122,7 +122,7 @@ jobs:
           login "$alice" alice
           grep -q '__Host-up366_session' "$alice"
           login "$bob" bob
-          login /tmp/up366-ci-other.cookies nobody 502
+          login /tmp/up366-ci-other.cookies nobody 401
           test "$(status "$base/account/realtudy?code=alice&state=0")" = 400
           test "$(status -b "$bob" "$base/account/realtudy?code=alice&state=0")" = 400
           curl -fsS -b "$alice" "$base/account" | grep -Fq '"up366Uids":[]'
